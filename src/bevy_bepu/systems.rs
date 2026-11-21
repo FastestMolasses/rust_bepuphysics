@@ -54,6 +54,7 @@ pub(crate) fn initialize_simulation(
         config.max_recovery_velocity,
         config.spring_frequency,
         config.spring_damping_ratio,
+        pool_ptr,
     );
 
     let mut simulation = unsafe {
@@ -74,11 +75,16 @@ pub(crate) fn initialize_simulation(
     simulation.deterministic = config.deterministic;
 
     let dispatcher = ThreadDispatcher::new(thread_count as i32, 16384);
+    let heavy_dispatcher = config
+        .heavy_thread_count
+        .filter(|&n| n != thread_count)
+        .map(|n| ThreadDispatcher::new(n.max(1) as i32, 16384));
 
     commands.insert_resource(BepuSimulation {
         simulation,
         buffer_pool,
         dispatcher,
+        heavy_dispatcher,
         entity_to_body: Default::default(),
         body_to_entity: Default::default(),
         entity_to_static: Default::default(),
@@ -86,6 +92,7 @@ pub(crate) fn initialize_simulation(
         body_layers: Default::default(),
         static_layers: Default::default(),
         shape_registry: Default::default(),
+        groups_covered: (0, 0),
         config: config.clone(),
     });
 }
@@ -111,6 +118,7 @@ pub(crate) fn add_new_bodies(
             Option<&SpeculativeMargin>,
             Option<&SleepThreshold>,
             Option<&QueryLayers>,
+            Option<&CollisionGroups>,
         ),
         // Deliberately *not* `Added<RigidBody>`. `Added` is a one-shot: an entity that has a
         // RigidBody but is not yet addable — no BepuCollider yet, no Transform yet, spawned before
@@ -135,6 +143,7 @@ pub(crate) fn add_new_bodies(
         margin,
         sleep_threshold,
         layers,
+        groups,
     ) in query.iter()
     {
         // Belt and braces: the handle components are inserted through `Commands`, so within a single
@@ -166,23 +175,65 @@ pub(crate) fn add_new_bodies(
             .unwrap_or(glam::Vec3::ZERO);
         let velocity = BodyVelocity::new(lin, ang);
 
+        if !collider.is_convex() && *rb != RigidBody::Static {
+            warn!("entity {entity:?}: mesh colliders are static-only; body not created");
+            continue;
+        }
+
+        let body_mass = match rb {
+            RigidBody::Dynamic => Some(mass_val),
+            _ => None,
+        };
+        // A new hull is built once: its volume check, the body defaults and the registered shape
+        // all come from the same hull (bepu panics on a flat point set, so the check comes first).
+        let built = match collider {
+            BepuCollider::ConvexHull { points } if !sim.has_shape(collider) => {
+                let built = sim.acquire_new_hull(collider, &points.0, |hull| {
+                    (*rb != RigidBody::Static).then(|| convex_defaults(hull, body_mass))
+                });
+                if built.is_none() {
+                    warn!("entity {entity:?}: convex hull has no volume; body not created");
+                    continue;
+                }
+                built
+            }
+            _ => None,
+        };
         // One shared, reference-counted `Shapes` entry per distinct collider description. The
         // `BepuShapeIndex` inserted below is what releases it again when the entity goes away;
         // without it every spawned collider leaked a shape slot forever.
-        let shape_index = sim.acquire_shape(collider);
+        let (derived, shape_index) = match built {
+            Some((index, derived)) => (derived, index),
+            None => {
+                // Inertia and activity first: a convex hull without volume is refused here,
+                // before the shape registry would build it.
+                let derived = match rb {
+                    RigidBody::Dynamic | RigidBody::Kinematic => {
+                        shape_derived_body_defaults(collider, body_mass).map(Some)
+                    }
+                    RigidBody::Static => match collider {
+                        BepuCollider::ConvexHull { points } => {
+                            BepuCollider::convex_hull_center(&points.0).map(|_| None)
+                        }
+                        _ => Some(None),
+                    },
+                };
+                let Some(derived) = derived else {
+                    warn!("entity {entity:?}: convex hull has no volume; body not created");
+                    continue;
+                };
+                (derived, sim.acquire_shape(collider))
+            }
+        };
 
         unsafe {
             match rb {
                 RigidBody::Dynamic | RigidBody::Kinematic => {
-                    let kinematic = *rb == RigidBody::Kinematic;
                     // `BodyDescription::create_convex_*` would add a *fresh* shape per body, which is
-                    // exactly the leak being fixed, so the shape-derived defaults are computed here
+                    // exactly the leak being fixed, so the shape-derived defaults are computed above
                     // against the already-shared index instead. The resulting description is
                     // identical to what those helpers produce.
-                    let (local_inertia, activity) = shape_derived_body_defaults(
-                        collider,
-                        if kinematic { None } else { Some(mass_val) },
-                    );
+                    let (local_inertia, activity) = derived.expect("bodies derive their inertia above");
                     let mut desc = BodyDescription {
                         pose,
                         velocity,
@@ -214,6 +265,7 @@ pub(crate) fn add_new_bodies(
                     }
 
                     let handle = sim.bodies_mut().add(&desc);
+                    sim.write_body_groups(handle, groups.copied().unwrap_or_default());
 
                     sim.entity_to_body.insert(entity, handle);
                     sim.body_to_entity.insert(handle, entity);
@@ -227,6 +279,7 @@ pub(crate) fn add_new_bodies(
                 RigidBody::Static => {
                     let desc = StaticDescription::with_discrete(pose, shape_index);
                     let handle = sim.statics_mut().add(&desc);
+                    sim.write_static_groups(handle, groups.copied().unwrap_or_default());
 
                     sim.entity_to_static.insert(entity, handle);
                     sim.static_to_entity.insert(handle, entity);
@@ -245,34 +298,52 @@ pub(crate) fn add_new_bodies(
 /// Inertia and sleep thresholds Bepu derives from a shape, computed without adding the shape.
 ///
 /// `mass` is `None` for kinematic bodies, which get a zeroed (infinite) inertia.
+/// A body's inertia (`None`: kinematic or static, infinite) and default activity for a shape.
+#[inline]
+fn convex_defaults<TShape: IConvexShape>(
+    shape: &TShape,
+    mass: Option<f32>,
+) -> (BodyInertia, BodyActivityDescription) {
+    let inertia = match mass {
+        Some(mass) => shape.compute_inertia(mass),
+        None => BodyInertia::default(),
+    };
+    (inertia, BodyDescription::get_default_activity(shape))
+}
+
 fn shape_derived_body_defaults(
     collider: &BepuCollider,
     mass: Option<f32>,
-) -> (BodyInertia, BodyActivityDescription) {
-    #[inline]
-    fn defaults<TShape: IConvexShape>(
-        shape: &TShape,
-        mass: Option<f32>,
-    ) -> (BodyInertia, BodyActivityDescription) {
-        let inertia = match mass {
-            Some(mass) => shape.compute_inertia(mass),
-            None => BodyInertia::default(),
-        };
-        (inertia, BodyDescription::get_default_activity(shape))
-    }
-
-    match collider {
-        BepuCollider::Sphere { radius } => defaults(&Sphere::new(*radius), mass),
+) -> Option<(BodyInertia, BodyActivityDescription)> {
+    Some(match collider {
+        BepuCollider::Sphere { radius } => convex_defaults(&Sphere::new(*radius), mass),
         BepuCollider::Box {
             width,
             height,
             depth,
-        } => defaults(&PhysicsBox::new(*width, *height, *depth), mass),
-        BepuCollider::Capsule { radius, length } => defaults(&Capsule::new(*radius, *length), mass),
+        } => convex_defaults(&PhysicsBox::new(*width, *height, *depth), mass),
+        BepuCollider::Capsule { radius, length } => convex_defaults(&Capsule::new(*radius, *length), mass),
         BepuCollider::Cylinder { radius, length } => {
-            defaults(&Cylinder::new(*radius, *length), mass)
+            convex_defaults(&Cylinder::new(*radius, *length), mass)
         }
-    }
+        BepuCollider::ConvexHull { points } => {
+            use crate::physics::collidables::convex_hull::ConvexHull;
+            use crate::physics::collidables::convex_hull_helper::ConvexHullHelper;
+            use crate::physics::collidables::shape::IDisposableShape;
+            // `ConvexHull::new` panics on a flat point set and its inertia asserts on a nearly
+            // flat one; build it fallibly and check the volume first.
+            let mut pool = BufferPool::new_default();
+            let (mut hull, mut center) = (ConvexHull::default(), glam::Vec3::ZERO);
+            let built = ConvexHullHelper::create_shape_simple(&points.0, &mut pool, &mut center, &mut hull);
+            let out = (built && super::components::hull_has_volume(&hull)).then(|| convex_defaults(&hull, mass));
+            if built {
+                hull.dispose(&mut pool);
+            }
+            pool.clear();
+            return out;
+        }
+        BepuCollider::Mesh { .. } => unreachable!("mesh colliders are rejected before body creation"),
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -317,6 +388,7 @@ pub(crate) fn apply_pending_removals(
             }
             sim.body_to_entity.remove(&handle);
             sim.body_layers.remove(&handle);
+            sim.write_body_groups(handle, CollisionGroups::default());
         }
     }
 
@@ -329,6 +401,7 @@ pub(crate) fn apply_pending_removals(
             }
             sim.static_to_entity.remove(&handle);
             sim.static_layers.remove(&handle);
+            sim.write_static_groups(handle, CollisionGroups::default());
         }
     }
 
@@ -463,6 +536,41 @@ pub(crate) fn sync_transforms_to_bepu(
 
 /// Copies current Gravity resource and damping config into the pose integrator
 /// callbacks before stepping.
+/// Pushes [`CollisionGroups`] edits on live entities into the narrow phase, and covers every
+/// claimed handle (including bodies added through the raw simulation) with an entry.
+#[allow(clippy::type_complexity)]
+pub(crate) fn sync_collision_groups(
+    mut sim: ResMut<BepuSimulation>,
+    bodies: Query<(&BepuBodyHandle, &CollisionGroups), Changed<CollisionGroups>>,
+    statics: Query<(&BepuStaticHandle, &CollisionGroups), Changed<CollisionGroups>>,
+    mut removed: RemovedComponents<CollisionGroups>,
+) {
+    sim.cover_group_handles();
+    for (h, g) in &bodies {
+        sim.write_body_groups(h.0, *g);
+        // A sleeping body's pairs are not re-tested until it wakes.
+        unsafe {
+            let bodies = &mut *sim.simulation.bodies;
+            if bodies.body_exists(h.0) {
+                let body_ref = BodyReference::new(h.0, bodies);
+                if !body_ref.awake() {
+                    body_ref.set_awake(true);
+                }
+            }
+        }
+    }
+    for (h, g) in &statics {
+        sim.write_static_groups(h.0, *g);
+    }
+    for e in removed.read() {
+        if let Some(h) = sim.entity_to_body.get(&e).copied() {
+            sim.write_body_groups(h, CollisionGroups::default());
+        } else if let Some(h) = sim.entity_to_static.get(&e).copied() {
+            sim.write_static_groups(h, CollisionGroups::default());
+        }
+    }
+}
+
 pub(crate) fn update_callback_data(sim: ResMut<BepuSimulation>, gravity: Res<Gravity>) {
     // The pose integrator is a PoseIntegrator<DefaultPoseCallbacks> behind a
     // dyn IPoseIntegrator. We stored the gravity/damping in DefaultPoseCallbacks
@@ -497,7 +605,11 @@ pub(crate) fn step_simulation(mut sim: ResMut<BepuSimulation>, time: Res<Time<Fi
 
     // We need to split-borrow: simulation + dispatcher separately.
     // Since dispatcher is inside BepuSimulation, we use a raw pointer trick.
-    let dispatcher_ptr: *const ThreadDispatcher = &sim.dispatcher;
+    let awake = unsafe { (*sim.simulation.bodies).active_set().count } as u32;
+    let dispatcher_ptr: *const ThreadDispatcher = match &sim.heavy_dispatcher {
+        Some(heavy) if awake >= sim.config.heavy_bodies => heavy,
+        _ => &sim.dispatcher,
+    };
     let dispatcher_ref: &ThreadDispatcher = unsafe { &*dispatcher_ptr };
     sim.simulation.timestep(dt, Some(dispatcher_ref));
 }

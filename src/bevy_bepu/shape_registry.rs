@@ -24,24 +24,27 @@
 //! difference your game cares about; at 0.1 mm this is far below the scale at which Bepu's solver
 //! behaves differently.
 //!
-//! # Compound shapes
+//! # Meshes
 //!
-//! [`Shapes::remove_and_dispose`] does **not** touch children. Every variant of
-//! [`BepuCollider`](super::components::BepuCollider) is currently a convex leaf shape with no
-//! children, so `remove_and_dispose` is complete for all of them. When compound support lands
-//! (`Compound`, `BigCompound`, and `Mesh` — a mesh owns a child triangle buffer) those variants must
-//! release through [`Shapes::recursively_remove_and_dispose`] instead, or they will leak their
-//! children exactly the way the whole collection used to leak. [`ShapeRegistry::release`] has a
-//! single call site for this reason: add the branch there.
+//! A [`BepuCollider::Mesh`] is keyed by the identity of its shared triangle list, not by its
+//! contents: colliders cloned from one `MeshTriangles` share a shape, separately built lists never
+//! do. A mesh owns a triangle buffer and a tree, which [`Shapes::remove_and_dispose`] would leak;
+//! [`ShapeRegistry::release`] frees mesh entries through [`Shapes::recursively_remove_and_dispose`].
+//! (`Compound` and `BigCompound`, when they land, need the same branch.)
 
 use std::collections::HashMap;
 
 use crate::physics::collidables::box_shape::Box as PhysicsBox;
 use crate::physics::collidables::capsule::Capsule;
+use crate::physics::collidables::convex_hull::ConvexHull;
 use crate::physics::collidables::cylinder::Cylinder;
+use crate::physics::collidables::mesh::Mesh;
+use crate::physics::collidables::shape::IDisposableShape;
 use crate::physics::collidables::shapes::Shapes;
 use crate::physics::collidables::sphere::Sphere;
+use crate::physics::collidables::triangle::Triangle;
 use crate::physics::collidables::typed_index::TypedIndex;
+use crate::utilities::memory::buffer::Buffer;
 use crate::utilities::memory::buffer_pool::BufferPool;
 
 use super::components::BepuCollider;
@@ -60,6 +63,8 @@ struct ShapeKey {
 struct ShapeEntry {
     index: TypedIndex,
     ref_count: u32,
+    /// Owns child buffers (mesh triangles and tree) that must be disposed recursively.
+    compound: bool,
 }
 
 /// Maps collider descriptions to shared, reference-counted [`Shapes`] entries.
@@ -122,13 +127,31 @@ impl ShapeRegistry {
                 b: Self::quantize(*length),
                 c: 0,
             },
+            BepuCollider::Mesh { triangles } => ShapeKey {
+                variant: 4,
+                a: triangles.0.as_ptr() as usize as i64,
+                b: triangles.0.len() as i64,
+                c: 0,
+            },
+            BepuCollider::ConvexHull { points } => ShapeKey {
+                variant: 5,
+                a: points.0.as_ptr() as usize as i64,
+                b: points.0.len() as i64,
+                c: 0,
+            },
         }
     }
 
     /// Returns a shape index for `collider`, adding it to `shapes` only if no equivalent shape is
     /// already registered. Increments the entry's reference count either way; every call must be
-    /// balanced by exactly one [`ShapeRegistry::release`].
-    pub fn acquire(&mut self, shapes: &mut Shapes, collider: &BepuCollider) -> TypedIndex {
+    /// balanced by exactly one [`ShapeRegistry::release`]. `pool` backs mesh triangle buffers and
+    /// must be the pool later passed to `release`.
+    pub fn acquire(
+        &mut self,
+        shapes: &mut Shapes,
+        pool: &mut BufferPool,
+        collider: &BepuCollider,
+    ) -> TypedIndex {
         let key = Self::key_for(collider);
         if let Some(entry) = self.by_key.get_mut(&key) {
             entry.ref_count += 1;
@@ -136,6 +159,21 @@ impl ShapeRegistry {
         }
 
         let index = match collider {
+            BepuCollider::Mesh { triangles } => {
+                let mut buffer: Buffer<Triangle> = pool.take(triangles.0.len() as i32);
+                for (i, [a, b, c]) in triangles.0.iter().enumerate() {
+                    buffer[i] = Triangle::new(*a, *b, *c);
+                }
+                // SAFETY: `buffer` was just taken from `pool` and is fully initialized; the mesh
+                // takes ownership of it and its tree, both returned to `pool` on release.
+                let mesh = unsafe { Mesh::new(buffer, glam::Vec3::ONE, pool) };
+                shapes.add_mesh(&mesh)
+            }
+            BepuCollider::ConvexHull { points } => {
+                // The hull owns pool buffers; `remove_and_dispose` returns them on release.
+                let (hull, _center) = ConvexHull::new(&points.0, pool);
+                shapes.add_convex_hull(&hull)
+            }
             BepuCollider::Sphere { radius } => shapes.add(&Sphere::new(*radius)),
             BepuCollider::Box {
                 width,
@@ -153,6 +191,42 @@ impl ShapeRegistry {
             ShapeEntry {
                 index,
                 ref_count: 1,
+                compound: !collider.is_convex(),
+            },
+        );
+        self.by_index.insert(index, key);
+        index
+    }
+
+    /// Whether a shape equivalent to `collider` is registered.
+    #[inline]
+    pub fn contains(&self, collider: &BepuCollider) -> bool {
+        self.by_key.contains_key(&Self::key_for(collider))
+    }
+
+    /// [`ShapeRegistry::acquire`] for a convex hull the caller already built from `collider`'s
+    /// points with `pool`: the hull is registered as is, or disposed when an equivalent shape is
+    /// already registered, so a new collider's hull is computed once.
+    pub fn acquire_built_hull(
+        &mut self,
+        shapes: &mut Shapes,
+        pool: &mut BufferPool,
+        collider: &BepuCollider,
+        mut hull: ConvexHull,
+    ) -> TypedIndex {
+        let key = Self::key_for(collider);
+        if let Some(entry) = self.by_key.get_mut(&key) {
+            hull.dispose(pool);
+            entry.ref_count += 1;
+            return entry.index;
+        }
+        let index = shapes.add_convex_hull(&hull);
+        self.by_key.insert(
+            key,
+            ShapeEntry {
+                index,
+                ref_count: 1,
+                compound: false,
             },
         );
         self.by_index.insert(index, key);
@@ -177,11 +251,14 @@ impl ShapeRegistry {
         if entry.ref_count > 0 {
             return;
         }
+        let compound = entry.compound;
         self.by_key.remove(&key);
         self.by_index.remove(&index);
-        // Every `BepuCollider` variant is a childless convex shape; see the module docs for what has
-        // to change here when compound and mesh colliders land.
-        shapes.remove_and_dispose(&index, pool);
+        if compound {
+            shapes.recursively_remove_and_dispose(&index, pool);
+        } else {
+            shapes.remove_and_dispose(&index, pool);
+        }
     }
 
     /// Number of distinct shapes currently registered. Intended for tests and diagnostics.

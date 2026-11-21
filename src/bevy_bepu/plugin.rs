@@ -60,6 +60,7 @@ impl Plugin for BepuPhysicsPlugin {
         app.register_type::<SpeculativeMargin>();
         app.register_type::<SleepThreshold>();
         app.register_type::<QueryLayers>();
+        app.register_type::<CollisionGroups>();
 
         // Configure system set ordering.
         app.configure_sets(
@@ -78,6 +79,7 @@ impl Plugin for BepuPhysicsPlugin {
                 systems::add_new_bodies,
                 systems::sync_velocities_to_bepu,
                 systems::sync_transforms_to_bepu,
+                systems::sync_collision_groups,
                 systems::update_callback_data,
             )
                 .chain()

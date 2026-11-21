@@ -3,7 +3,9 @@
 //! These read configuration from Bevy resources and per-entity components,
 //! removing the need for users to implement the raw SIMD-level callbacks.
 
+use super::components::CollisionGroups;
 use crate::physics::body_properties::{BodyInertiaWide, BodyVelocityWide};
+use crate::physics::collidable_property::CollidableProperty;
 use crate::physics::collidables::collidable_reference::{CollidableMobility, CollidableReference};
 use crate::physics::collision_detection::contact_manifold::{
     ConvexContactManifold, IContactManifold,
@@ -119,22 +121,27 @@ pub struct DefaultNarrowPhaseCallbacks {
     pub max_recovery_velocity: f32,
     /// Contact spring settings.
     pub spring: SpringSettings,
-    /// Optional user filter, consulted after the built-in dynamic-involvement rule. See
-    /// [`ContactFilter`].
+    /// Per-collidable [`CollisionGroups`], written by the plugin's prepare systems whenever a
+    /// body or static is created or removed; every claimed handle has an entry.
+    pub groups: CollidableProperty<CollisionGroups>,
+    /// Optional user filter, consulted after the group masks. See [`ContactFilter`].
     pub filter: Option<ContactFilter>,
 }
 
 impl DefaultNarrowPhaseCallbacks {
+    /// `pool` backs the [`CollisionGroups`] property and must outlive the callbacks.
     pub fn new(
         friction: f32,
         max_recovery_velocity: f32,
         spring_frequency: f32,
         spring_damping_ratio: f32,
+        pool: *mut crate::utilities::memory::buffer_pool::BufferPool,
     ) -> Self {
         Self {
             friction,
             max_recovery_velocity,
             spring: SpringSettings::new(spring_frequency, spring_damping_ratio),
+            groups: unsafe { CollidableProperty::with_capacity(pool, 64, 64) },
             filter: None,
         }
     }
@@ -157,6 +164,9 @@ impl INarrowPhaseCallbacks for DefaultNarrowPhaseCallbacks {
         if a.mobility() != CollidableMobility::Dynamic
             && b.mobility() != CollidableMobility::Dynamic
         {
+            return false;
+        }
+        if !self.groups.get_collidable(a).allows(*self.groups.get_collidable(b)) {
             return false;
         }
         match &self.filter {
@@ -199,5 +209,7 @@ impl INarrowPhaseCallbacks for DefaultNarrowPhaseCallbacks {
         true
     }
 
-    fn dispose(&mut self) {}
+    fn dispose(&mut self) {
+        self.groups.dispose();
+    }
 }

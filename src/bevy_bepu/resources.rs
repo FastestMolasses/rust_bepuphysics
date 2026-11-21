@@ -5,6 +5,9 @@ use std::collections::HashMap;
 
 use crate::physics::bodies::Bodies;
 use crate::physics::collidables::collidable_reference::CollidableReference;
+use crate::physics::collidables::convex_hull::ConvexHull;
+use crate::physics::collidables::convex_hull_helper::ConvexHullHelper;
+use crate::physics::collidables::shape::IDisposableShape;
 use crate::physics::collidables::shapes::Shapes;
 use crate::physics::collidables::typed_index::TypedIndex;
 use crate::physics::handles::{BodyHandle, StaticHandle};
@@ -61,6 +64,11 @@ pub struct BepuConfig {
     pub angular_damping: f32,
     /// Number of worker threads. `None` = auto-detect (number of logical CPUs).
     pub thread_count: Option<u32>,
+    /// Worker threads for a step that starts with at least `heavy_bodies` awake bodies, from a
+    /// second dispatcher. Waking more workers costs more than it saves on a light step and less
+    /// than it saves on a heavy one. `None` = always `thread_count`.
+    pub heavy_thread_count: Option<u32>,
+    pub heavy_bodies: u32,
     /// Whether to use deterministic simulation. Default: false.
     pub deterministic: bool,
 }
@@ -78,6 +86,8 @@ impl Default for BepuConfig {
             linear_damping: 0.03,
             angular_damping: 0.03,
             thread_count: None,
+            heavy_thread_count: None,
+            heavy_bodies: 0,
             deterministic: false,
         }
     }
@@ -123,6 +133,8 @@ pub struct BepuSimulation {
     pub(crate) buffer_pool: Box<BufferPool>,
     /// Thread dispatcher for multithreaded simulation.
     pub(crate) dispatcher: ThreadDispatcher,
+    /// The dispatcher for heavy steps (`BepuConfig::heavy_thread_count`).
+    pub(crate) heavy_dispatcher: Option<ThreadDispatcher>,
     /// Entity ↔ BodyHandle mapping.
     pub(crate) entity_to_body: HashMap<Entity, BodyHandle>,
     pub(crate) body_to_entity: HashMap<BodyHandle, Entity>,
@@ -136,6 +148,9 @@ pub struct BepuSimulation {
     /// despawned collider's shape is actually freed. See
     /// [`ShapeRegistry`](super::shape_registry::ShapeRegistry).
     pub(crate) shape_registry: ShapeRegistry,
+    /// Body and static handle counts whose [`CollisionGroups`](super::components::CollisionGroups)
+    /// entries are initialized; entries past them are unwritten pool memory.
+    pub(crate) groups_covered: (i32, i32),
     /// Snapshot of the config used to create the simulation.
     pub(crate) config: BepuConfig,
 }
@@ -285,15 +300,68 @@ impl BepuSimulation {
     /// }
     /// ```
     pub fn set_contact_filter(&mut self, filter: Option<super::callbacks::ContactFilter>) {
-        // Same assumption `update_callback_data` makes: `initialize_simulation` always builds the
-        // simulation with `DefaultNarrowPhaseCallbacks`.
+        self.narrow_callbacks_mut().filter = filter;
+    }
+
+    /// The narrow phase's callbacks. Same assumption `update_callback_data` makes:
+    /// `initialize_simulation` always builds the simulation with `DefaultNarrowPhaseCallbacks`.
+    #[inline]
+    fn narrow_callbacks_mut(&mut self) -> &mut super::callbacks::DefaultNarrowPhaseCallbacks {
         unsafe {
             let narrow_phase = self.simulation.narrow_phase
                 as *mut crate::physics::collision_detection::narrow_phase::NarrowPhaseGeneric<
                     super::callbacks::DefaultNarrowPhaseCallbacks,
                 >;
-            (*narrow_phase).callbacks.filter = filter;
+            &mut (*narrow_phase).callbacks
         }
+    }
+
+    /// Overlapping pairs the narrow phase holds a contact cache for, as of the last step.
+    pub fn contact_pair_count(&self) -> i32 {
+        unsafe {
+            let narrow_phase = self.simulation.narrow_phase
+                as *const crate::physics::collision_detection::narrow_phase::NarrowPhaseGeneric<
+                    super::callbacks::DefaultNarrowPhaseCallbacks,
+                >;
+            (*narrow_phase).base.pair_cache.mapping.count
+        }
+    }
+
+    /// Sets a body's collision groups directly, for bodies added through the raw simulation;
+    /// entities use the [`CollisionGroups`](super::components::CollisionGroups) component.
+    pub fn write_body_groups(&mut self, handle: BodyHandle, groups: super::components::CollisionGroups) {
+        self.cover_group_handles();
+        *self.narrow_callbacks_mut().groups.get_body_mut(handle) = groups;
+    }
+
+    /// Static counterpart of [`BepuSimulation::write_body_groups`].
+    pub fn write_static_groups(&mut self, handle: StaticHandle, groups: super::components::CollisionGroups) {
+        self.cover_group_handles();
+        *self.narrow_callbacks_mut().groups.get_static_mut(handle) = groups;
+    }
+
+    /// Grows the group property over every handle the simulation may have claimed, defaulting the
+    /// new entries, so the narrow phase never reads past it or reads unwritten memory.
+    pub(crate) fn cover_group_handles(&mut self) {
+        use super::components::CollisionGroups;
+        let (bodies, statics) = unsafe {
+            (
+                self.bodies().handle_pool.highest_possibly_claimed_id() + 1,
+                self.statics().handle_pool.highest_possibly_claimed_id() + 1,
+            )
+        };
+        let (covered_b, covered_s) = self.groups_covered;
+        if bodies <= covered_b && statics <= covered_s {
+            return;
+        }
+        let groups = &mut self.narrow_callbacks_mut().groups;
+        for id in covered_b..bodies {
+            *groups.allocate_body(BodyHandle(id), bodies - 1) = CollisionGroups::default();
+        }
+        for id in covered_s..statics {
+            *groups.allocate_static(StaticHandle(id), statics - 1) = CollisionGroups::default();
+        }
+        self.groups_covered = (bodies.max(covered_b), statics.max(covered_s));
     }
 
     /// Resolves a collidable pair the way the narrow phase sees it, for use inside a contact filter
@@ -367,7 +435,37 @@ impl BepuSimulation {
     pub(crate) fn acquire_shape(&mut self, collider: &BepuCollider) -> TypedIndex {
         // Split borrow: the registry lives next to the raw pointer it is about to mutate through.
         let shapes = unsafe { &mut *(self.simulation.shapes as *mut Shapes) };
-        self.shape_registry.acquire(shapes, collider)
+        let pool: &mut BufferPool = &mut self.buffer_pool;
+        self.shape_registry.acquire(shapes, pool, collider)
+    }
+
+    /// Whether a shape equivalent to `collider` is already registered.
+    pub(crate) fn has_shape(&self, collider: &BepuCollider) -> bool {
+        self.shape_registry.contains(collider)
+    }
+
+    /// Builds a convex hull collider's shape once, from the simulation's pool: `derive` reads the
+    /// body defaults off the same hull that is then registered. `None` (nothing acquired) when the
+    /// points make no hull with volume.
+    pub(crate) fn acquire_new_hull<T>(
+        &mut self,
+        collider: &BepuCollider,
+        points: &[Vec3],
+        derive: impl FnOnce(&ConvexHull) -> T,
+    ) -> Option<(TypedIndex, T)> {
+        let shapes = unsafe { &mut *(self.simulation.shapes as *mut Shapes) };
+        let pool: &mut BufferPool = &mut self.buffer_pool;
+        let (mut hull, mut center) = (ConvexHull::default(), Vec3::ZERO);
+        if !ConvexHullHelper::create_shape_simple(points, pool, &mut center, &mut hull) {
+            return None;
+        }
+        if !super::components::hull_has_volume(&hull) {
+            hull.dispose(pool);
+            return None;
+        }
+        let derived = derive(&hull);
+        let index = self.shape_registry.acquire_built_hull(shapes, pool, collider, hull);
+        Some((index, derived))
     }
 
     /// Drops a reference taken by [`BepuSimulation::acquire_shape`], freeing the shape on the last

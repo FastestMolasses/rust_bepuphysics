@@ -155,10 +155,12 @@ impl QueryShape {
     }
 }
 
-impl From<&super::components::BepuCollider> for QueryShape {
-    fn from(collider: &super::components::BepuCollider) -> Self {
+/// Sweeps need a primitive shape; meshes and hulls have no query equivalent.
+impl TryFrom<&super::components::BepuCollider> for QueryShape {
+    type Error = ();
+    fn try_from(collider: &super::components::BepuCollider) -> Result<Self, ()> {
         use super::components::BepuCollider as C;
-        match *collider {
+        Ok(match *collider {
             C::Sphere { radius } => Self::Sphere { radius },
             C::Box {
                 width,
@@ -171,7 +173,8 @@ impl From<&super::components::BepuCollider> for QueryShape {
             },
             C::Capsule { radius, length } => Self::Capsule { radius, length },
             C::Cylinder { radius, length } => Self::Cylinder { radius, length },
-        }
+            C::Mesh { .. } | C::ConvexHull { .. } => return Err(()),
+        })
     }
 }
 

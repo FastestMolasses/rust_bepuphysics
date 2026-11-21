@@ -62,6 +62,57 @@ pub enum BepuCollider {
     Capsule { radius: f32, length: f32 },
     /// A cylinder aligned along the local Y axis.
     Cylinder { radius: f32, length: f32 },
+    /// A triangle mesh in the entity's local space, for [`RigidBody::Static`] only (terrain,
+    /// level geometry). Collisions and ray tests are one-sided: a triangle collides on the side
+    /// `(c - a) × (b - a)` points to. Colliders sharing one [`MeshTriangles`] share one shape.
+    Mesh {
+        #[reflect(ignore)]
+        triangles: MeshTriangles,
+    },
+    /// The convex hull of a point set in the entity's local space. Bepu recentres the hull on its
+    /// own centre, so place the body at the points' origin plus
+    /// [`BepuCollider::convex_hull_center`] and the shape lands where the points are. Colliders
+    /// sharing one [`HullPoints`] share one shape.
+    ConvexHull {
+        #[reflect(ignore)]
+        points: HullPoints,
+    },
+}
+
+/// Whether a built hull encloses real volume. Points that are coplanar up to rounding still build
+/// a hull, but bepu's inertia of it asserts in debug builds and is NaN or huge in release; a hull
+/// thinner than about a thousandth of its size is treated as flat.
+pub(crate) fn hull_has_volume(hull: &crate::physics::collidables::convex_hull::ConvexHull) -> bool {
+    use crate::physics::collidables::convex_hull::ConvexHullTriangleSource;
+    use crate::physics::collidables::mesh_inertia_helper::MeshInertiaHelper;
+    if hull.face_to_vertex_indices_start.len() <= 2 {
+        return false;
+    }
+    let mut source = ConvexHullTriangleSource::new(hull);
+    let (volume, t) = MeshInertiaHelper::compute_closed_inertia(&mut source, 1.0);
+    // Inertia per unit mass is about size^2, so size^3 ~ (trace)^1.5.
+    let size3 = (t.xx + t.yy + t.zz).abs().powf(1.5);
+    volume > 1e-3 * size3 && [t.xx, t.yx, t.yy, t.zx, t.zy, t.zz].iter().all(|v| v.is_finite())
+}
+
+/// Shared, immutable point set of a [`BepuCollider::ConvexHull`].
+#[derive(Clone, Default)]
+pub struct HullPoints(pub std::sync::Arc<[Vec3]>);
+
+impl std::fmt::Debug for HullPoints {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "HullPoints({} points)", self.0.len())
+    }
+}
+
+/// Shared, immutable triangle list of a [`BepuCollider::Mesh`], as `[a, b, c]` corners.
+#[derive(Clone, Default)]
+pub struct MeshTriangles(pub std::sync::Arc<[[Vec3; 3]]>);
+
+impl std::fmt::Debug for MeshTriangles {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "MeshTriangles({} triangles)", self.0.len())
+    }
 }
 
 impl BepuCollider {
@@ -91,6 +142,48 @@ impl BepuCollider {
     #[inline]
     pub fn cylinder(radius: f32, length: f32) -> Self {
         Self::Cylinder { radius, length }
+    }
+
+    /// Creates a static triangle-mesh collider; see [`BepuCollider::Mesh`] for the winding rule.
+    #[inline]
+    pub fn mesh(triangles: impl Into<std::sync::Arc<[[Vec3; 3]]>>) -> Self {
+        Self::Mesh {
+            triangles: MeshTriangles(triangles.into()),
+        }
+    }
+
+    /// Creates a convex hull collider; see [`BepuCollider::ConvexHull`] for placement.
+    #[inline]
+    pub fn convex_hull(points: impl Into<std::sync::Arc<[Vec3]>>) -> Self {
+        Self::ConvexHull {
+            points: HullPoints(points.into()),
+        }
+    }
+
+    /// The centre bepu recentres a hull of `points` on, or `None` when the points have no volume
+    /// (see [`hull_has_volume`]).
+    pub fn convex_hull_center(points: &[Vec3]) -> Option<Vec3> {
+        use crate::physics::collidables::convex_hull::ConvexHull;
+        use crate::physics::collidables::convex_hull_helper::ConvexHullHelper;
+        use crate::physics::collidables::shape::IDisposableShape;
+        use crate::utilities::memory::buffer_pool::BufferPool;
+        let mut pool = BufferPool::new_default();
+        let mut center = Vec3::ZERO;
+        let mut hull = ConvexHull::default();
+        let built = ConvexHullHelper::create_shape_simple(points, &mut pool, &mut center, &mut hull);
+        let solid = built && hull_has_volume(&hull);
+        if built {
+            hull.dispose(&mut pool);
+        }
+        // A pool must be cleared before it drops.
+        pool.clear();
+        solid.then_some(center)
+    }
+
+    /// Whether this collider is a convex primitive (every variant except [`BepuCollider::Mesh`]).
+    #[inline]
+    pub fn is_convex(&self) -> bool {
+        !matches!(self, Self::Mesh { .. })
     }
 }
 
@@ -418,6 +511,44 @@ impl QueryLayers {
 impl Default for QueryLayers {
     fn default() -> Self {
         Self::DEFAULT
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Collision groups
+// ---------------------------------------------------------------------------
+
+/// Collision filtering by group masks, tested inline in the narrow phase before any contact work.
+///
+/// A pair `(a, b)` is rejected when `a.member & b.ignores != 0` or `b.member & a.ignores != 0`, so
+/// one side ignoring the other is enough. Entities without this component use the default (no
+/// groups, ignores nothing) and collide with everything. Changing the component on a live entity
+/// takes effect at the next step and wakes a sleeping body; a static's change does not wake the
+/// bodies resting on it.
+///
+/// ```ignore
+/// const DEBRIS: u32 = 1 << 0;
+/// const WALL: u32 = 1 << 1;
+/// commands.spawn((RigidBody::Dynamic, collider, CollisionGroups::new(DEBRIS, WALL)));
+/// ```
+#[derive(Component, Debug, Clone, Copy, Default, PartialEq, Eq, Reflect)]
+pub struct CollisionGroups {
+    /// Groups this collidable belongs to.
+    pub member: u32,
+    /// Groups this collidable never generates contacts with.
+    pub ignores: u32,
+}
+
+impl CollisionGroups {
+    #[inline]
+    pub const fn new(member: u32, ignores: u32) -> Self {
+        Self { member, ignores }
+    }
+
+    /// Whether a pair with these two group sets may generate contacts.
+    #[inline(always)]
+    pub fn allows(self, other: Self) -> bool {
+        (self.member & other.ignores) | (other.member & self.ignores) == 0
     }
 }
 

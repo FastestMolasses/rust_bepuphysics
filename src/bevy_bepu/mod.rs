@@ -52,9 +52,10 @@ pub mod systems;
 pub mod prelude {
     pub use super::callbacks::ContactFilter;
     pub use super::components::{
-        AngularDamping, AngularVelocity, BepuBodyHandle, BepuCollider, BepuStaticHandle, Friction,
-        LinearDamping, LinearVelocity, LockedRotation, Mass, QueryLayers, Restitution, RigidBody,
-        SleepThreshold, SpeculativeMargin,
+        AngularDamping, AngularVelocity, BepuBodyHandle, BepuCollider, BepuStaticHandle,
+        CollisionGroups, Friction,
+        HullPoints, LinearDamping, LinearVelocity, LockedRotation, Mass, MeshTriangles, QueryLayers,
+        Restitution, RigidBody, SleepThreshold, SpeculativeMargin,
     };
     pub use super::joints::{BallSocketJoint, DistanceJoint, WeldJoint};
     pub use super::plugin::{BepuPhysicsPlugin, BepuPhysicsPlugins, BepuSet};
