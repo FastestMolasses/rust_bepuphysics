@@ -632,6 +632,12 @@ impl ConstraintRemover {
                         .per_body_removal_targets;
                     for j in 0..removals.count {
                         let target = removals.get(j);
+                        // Differs from the C#, which looks up kinematics too. The batch only tracks
+                        // dynamics, and once its last one is removed the dictionary is gone: looking
+                        // up the kinematic in the same constraint would read a null table.
+                        if !Bodies::is_encoded_dynamic_reference(target.encoded_body_index) {
+                            continue;
+                        }
                         let encoded = target.encoded_body_index & Bodies::BODY_REFERENCE_MASK;
                         if solver
                             .active_set_mut()
