@@ -169,12 +169,13 @@ impl BoundingBoxBatcher {
         &mut self,
         shape_batch: &ConvexShapeBatch<TShape>,
     ) {
-        // Every lane is written via write_slot before get_bounds reads it.
-        let mut shape_wide_storage = MaybeUninit::<TShape::Wide>::uninit();
-        let shape_wide = unsafe { &mut *shape_wide_storage.as_mut_ptr() };
+        // Bounds arithmetic reads the entire vector even on the first partial bundle.
+        // Zero extents are finite here, and only active lanes are scattered.
+        let mut shape_wide = TShape::Wide::default();
         // The allocation storage must outlive shape_wide.
         let mut alloc_scratch = MaybeUninit::<WideAllocationScratch>::uninit();
-        let _spilled = initialize_internal_allocation(shape_wide, &mut alloc_scratch, self.pool);
+        let _spilled =
+            initialize_internal_allocation(&mut shape_wide, &mut alloc_scratch, self.pool);
 
         let batch = self.batches.get(shape_batch.type_id());
         let shape_indices = &batch.shape_indices;
