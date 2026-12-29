@@ -1432,10 +1432,15 @@ impl Solver {
     /// Changes the body references of all constraints associated with a body in response to its movement into a new slot.
     pub(crate) unsafe fn update_for_body_memory_move(
         &mut self,
+        bodies: &Bodies,
         original_body_index: i32,
         new_body_location: i32,
     ) {
-        if self.update_constraints_for_body_memory_move(original_body_index, new_body_location) {
+        if self.update_constraints_for_body_memory_move(
+            bodies,
+            original_body_index,
+            new_body_location,
+        ) {
             self.active_set_mut()
                 .sequential_fallback
                 .update_for_dynamic_body_memory_move(original_body_index, new_body_location);
@@ -1444,12 +1449,12 @@ impl Solver {
 
     unsafe fn update_constraints_for_body_memory_move(
         &mut self,
+        bodies: &Bodies,
         original_index: i32,
         new_index: i32,
     ) -> bool {
         let self_ptr = self as *mut Self;
-        let bodies = &*(*self_ptr).bodies;
-        let list = &bodies.active_set().constraints.get(original_index);
+        let list = bodies.active_set().constraints.get(original_index);
         let mut body_should_be_present_in_fallback = false;
         for i in 0..list.count {
             let constraint = list.get(i);

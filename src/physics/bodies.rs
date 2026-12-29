@@ -710,7 +710,11 @@ impl Bodies {
         );
         if body_moved {
             unsafe {
-                (*self.solver).update_for_body_memory_move(moved_body_index, active_body_index);
+                (*self.solver).update_for_body_memory_move(
+                    self,
+                    moved_body_index,
+                    active_body_index,
+                );
             }
             self.handle_to_location.get_mut(moved_body_handle.0).index = active_body_index;
         }
@@ -722,7 +726,7 @@ impl Bodies {
     pub fn remove(&mut self, handle: BodyHandle) {
         self.validate_existing_handle(handle);
         unsafe {
-            (*self.awakener).awaken_body(handle);
+            (*self.awakener).awaken_set(self.handle_to_location.get(handle.0).set_index);
         }
         let index = self.handle_to_location.get(handle.0).index;
         self.remove_at(index);
