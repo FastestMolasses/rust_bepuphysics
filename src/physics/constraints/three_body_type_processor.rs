@@ -1103,7 +1103,7 @@ impl<
     fn add_waking_body_handles_to_batch_references(
         &self,
         type_batch: &TypeBatch,
-        target_batch_referenced_handles: &mut IndexSet,
+        target_batch_referenced_handles: &IndexSet,
     ) {
         unsafe {
             let body_refs = type_batch.body_references.as_ptr() as *const ThreeBodyReferences;
@@ -1114,15 +1114,15 @@ impl<
                 let refs = &*body_refs.add(bundle_index);
                 let encoded_a = refs.index_a[inner_index];
                 if Bodies::is_encoded_dynamic_reference(encoded_a) {
-                    target_batch_referenced_handles.set_unsafely(encoded_a);
+                    target_batch_referenced_handles.set_concurrent(encoded_a);
                 }
                 let encoded_b = refs.index_b[inner_index];
                 if Bodies::is_encoded_dynamic_reference(encoded_b) {
-                    target_batch_referenced_handles.set_unsafely(encoded_b);
+                    target_batch_referenced_handles.set_concurrent(encoded_b);
                 }
                 let encoded_c = refs.index_c[inner_index];
                 if Bodies::is_encoded_dynamic_reference(encoded_c) {
-                    target_batch_referenced_handles.set_unsafely(encoded_c);
+                    target_batch_referenced_handles.set_concurrent(encoded_c);
                 }
             }
         }

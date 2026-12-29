@@ -445,6 +445,8 @@ impl Bodies {
         velocity: &mut BodyVelocityWide,
         inertia: &mut BodyInertiaWide,
     ) {
+        // Empty lanes hold -1, whose address is far outside the buffer. It is never read, but computing
+        // it with `offset` would already be undefined behaviour, so this uses `wrapping_offset`.
         let solver_states = self.active_set().dynamics_state.as_ptr();
 
         #[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
@@ -454,36 +456,36 @@ impl Bodies {
             // Extract body indices and compute base float pointers.
             let bi0 = encoded_body_indices[0];
             let empty0 = bi0 < 0;
-            let s0 =
-                solver_states.offset((bi0 & Bodies::BODY_REFERENCE_MASK) as isize) as *const f32;
+            let s0 = solver_states.wrapping_offset((bi0 & Bodies::BODY_REFERENCE_MASK) as isize)
+                as *const f32;
             let bi1 = encoded_body_indices[1];
             let empty1 = bi1 < 0;
-            let s1 =
-                solver_states.offset((bi1 & Bodies::BODY_REFERENCE_MASK) as isize) as *const f32;
+            let s1 = solver_states.wrapping_offset((bi1 & Bodies::BODY_REFERENCE_MASK) as isize)
+                as *const f32;
             let bi2 = encoded_body_indices[2];
             let empty2 = bi2 < 0;
-            let s2 =
-                solver_states.offset((bi2 & Bodies::BODY_REFERENCE_MASK) as isize) as *const f32;
+            let s2 = solver_states.wrapping_offset((bi2 & Bodies::BODY_REFERENCE_MASK) as isize)
+                as *const f32;
             let bi3 = encoded_body_indices[3];
             let empty3 = bi3 < 0;
-            let s3 =
-                solver_states.offset((bi3 & Bodies::BODY_REFERENCE_MASK) as isize) as *const f32;
+            let s3 = solver_states.wrapping_offset((bi3 & Bodies::BODY_REFERENCE_MASK) as isize)
+                as *const f32;
             let bi4 = encoded_body_indices[4];
             let empty4 = bi4 < 0;
-            let s4 =
-                solver_states.offset((bi4 & Bodies::BODY_REFERENCE_MASK) as isize) as *const f32;
+            let s4 = solver_states.wrapping_offset((bi4 & Bodies::BODY_REFERENCE_MASK) as isize)
+                as *const f32;
             let bi5 = encoded_body_indices[5];
             let empty5 = bi5 < 0;
-            let s5 =
-                solver_states.offset((bi5 & Bodies::BODY_REFERENCE_MASK) as isize) as *const f32;
+            let s5 = solver_states.wrapping_offset((bi5 & Bodies::BODY_REFERENCE_MASK) as isize)
+                as *const f32;
             let bi6 = encoded_body_indices[6];
             let empty6 = bi6 < 0;
-            let s6 =
-                solver_states.offset((bi6 & Bodies::BODY_REFERENCE_MASK) as isize) as *const f32;
+            let s6 = solver_states.wrapping_offset((bi6 & Bodies::BODY_REFERENCE_MASK) as isize)
+                as *const f32;
             let bi7 = encoded_body_indices[7];
             let empty7 = bi7 < 0;
-            let s7 =
-                solver_states.offset((bi7 & Bodies::BODY_REFERENCE_MASK) as isize) as *const f32;
+            let s7 = solver_states.wrapping_offset((bi7 & Bodies::BODY_REFERENCE_MASK) as isize)
+                as *const f32;
 
             // First half of MotionState (orientation + position).
             {
@@ -601,20 +603,20 @@ impl Bodies {
             // Extract body indices and compute base float pointers.
             let bi0 = encoded_body_indices[0];
             let empty0 = bi0 < 0;
-            let s0 =
-                solver_states.offset((bi0 & Bodies::BODY_REFERENCE_MASK) as isize) as *const f32;
+            let s0 = solver_states.wrapping_offset((bi0 & Bodies::BODY_REFERENCE_MASK) as isize)
+                as *const f32;
             let bi1 = encoded_body_indices[1];
             let empty1 = bi1 < 0;
-            let s1 =
-                solver_states.offset((bi1 & Bodies::BODY_REFERENCE_MASK) as isize) as *const f32;
+            let s1 = solver_states.wrapping_offset((bi1 & Bodies::BODY_REFERENCE_MASK) as isize)
+                as *const f32;
             let bi2 = encoded_body_indices[2];
             let empty2 = bi2 < 0;
-            let s2 =
-                solver_states.offset((bi2 & Bodies::BODY_REFERENCE_MASK) as isize) as *const f32;
+            let s2 = solver_states.wrapping_offset((bi2 & Bodies::BODY_REFERENCE_MASK) as isize)
+                as *const f32;
             let bi3 = encoded_body_indices[3];
             let empty3 = bi3 < 0;
-            let s3 =
-                solver_states.offset((bi3 & Bodies::BODY_REFERENCE_MASK) as isize) as *const f32;
+            let s3 = solver_states.wrapping_offset((bi3 & Bodies::BODY_REFERENCE_MASK) as isize)
+                as *const f32;
 
             // Block 1: orientation (floats 0-3)
             if TAccessFilter::gather_orientation() {

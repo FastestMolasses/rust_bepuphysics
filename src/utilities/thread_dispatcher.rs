@@ -151,7 +151,11 @@ impl DispatchState {
         // Call the worker body (C#: unmanagedWorker(workerIndex, this))
         let body = (*self.worker_body.get()).unwrap();
         let dispatcher = &*(*self.dispatcher_ptr.get()).unwrap();
+        // The other workers spin until this one finishes its share, and they use the dispatching
+        // thread's stack. Unwinding out of here would hang them or free that stack under them.
+        let guard = AbortOnUnwind;
         body(worker_index, dispatcher);
+        std::mem::forget(guard);
 
         // Interlocked.Decrement(ref remainingWorkerCounter.Value) == -1
         if self.remaining_counter.interlocked_decrement() == -1 {
@@ -161,6 +165,15 @@ impl DispatchState {
             *done = true;
             cvar.notify_one();
         }
+    }
+}
+
+struct AbortOnUnwind;
+
+impl Drop for AbortOnUnwind {
+    fn drop(&mut self) {
+        eprintln!("panic in a physics worker; aborting because the simulation cannot recover");
+        std::process::abort();
     }
 }
 

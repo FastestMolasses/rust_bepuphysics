@@ -309,10 +309,7 @@ impl<
     ) {
         let mut integrated_pose = RigidPose::default();
         PoseIntegration::integrate_pose(
-            &RigidPose {
-                position: Vec3::ZERO,
-                orientation: initial_orientation_a,
-            },
+            &RigidPose::new(Vec3::ZERO, initial_orientation_a),
             velocity_a,
             t0,
             &mut integrated_pose,

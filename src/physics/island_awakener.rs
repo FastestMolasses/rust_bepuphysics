@@ -334,7 +334,7 @@ impl IslandAwakener {
             PhaseOneJobType::UpdateBatchReferencedHandles => {
                 let solver = self.solver_mut();
                 let batch_index = job.batch_index;
-                let target = solver.batch_referenced_handles.get_mut(batch_index);
+                let target = solver.batch_referenced_handles.get(batch_index);
                 for i in 0..self.unique_set_indices.count {
                     let set_index = *self.unique_set_indices.get(i);
                     let source_set = solver.sets.get(set_index);

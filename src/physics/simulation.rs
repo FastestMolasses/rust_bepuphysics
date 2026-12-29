@@ -80,6 +80,30 @@ pub struct Simulation {
     /// Whether to use a deterministic time step when using multithreading.
     /// When set to true, additional time is spent sorting constraint additions and transfers.
     pub deterministic: bool,
+
+    parts: OwnedParts,
+}
+
+/// Frees the components allocated in `Simulation::create`. The simulation refers to them, and they
+/// refer to each other, through raw pointers, so no field can own them.
+#[derive(Default)]
+struct OwnedParts(Vec<Box<dyn FnOnce()>>);
+
+impl OwnedParts {
+    fn own<T: 'static>(&mut self, part: Box<T>) -> *mut T {
+        let part = Box::into_raw(part);
+        // SAFETY: `part` comes from `Box::into_raw`, and `free` runs each entry only once.
+        self.0
+            .push(Box::new(move || drop(unsafe { Box::from_raw(part) })));
+        part
+    }
+
+    /// Frees every part, last created first. No pointer to a part may be used afterwards.
+    fn free(&mut self) {
+        while let Some(free) = self.0.pop() {
+            free();
+        }
+    }
 }
 
 impl Simulation {
@@ -127,26 +151,27 @@ impl Simulation {
         });
 
         let pool = &mut *buffer_pool;
+        let mut parts = OwnedParts::default();
 
         // Create shapes collection.
         let shapes_ptr = if let Some(s) = shapes {
             s
         } else {
-            Box::into_raw(Box::new(RealShapes::new(
+            parts.own(Box::new(RealShapes::new(
                 pool,
                 sizes.shapes_per_type as usize,
             )))
         };
 
         // Create broad phase.
-        let broad_phase = Box::into_raw(Box::new(RealBroadPhase::new(
+        let broad_phase = parts.own(Box::new(RealBroadPhase::new(
             buffer_pool,
             sizes.bodies,
             sizes.bodies + sizes.statics,
         )));
 
         // Create bodies.
-        let bodies = Box::into_raw(Box::new(Bodies::new(
+        let bodies = parts.own(Box::new(Bodies::new(
             buffer_pool,
             shapes_ptr,
             broad_phase,
@@ -156,7 +181,7 @@ impl Simulation {
         )));
 
         // Create statics.
-        let statics = Box::into_raw(Box::new(Statics::new(
+        let statics = parts.own(Box::new(Statics::new(
             buffer_pool,
             shapes_ptr,
             bodies,
@@ -165,7 +190,7 @@ impl Simulation {
         )));
 
         // Create pose integrator.
-        let pose_integrator = Box::into_raw(Box::new(PoseIntegrator::new(
+        let pose_integrator = parts.own(Box::new(PoseIntegrator::new(
             bodies,
             shapes_ptr,
             broad_phase,
@@ -173,7 +198,7 @@ impl Simulation {
         )));
 
         // Create solver.
-        let solver = Box::into_raw(Box::new(Solver::new(
+        let solver = parts.own(Box::new(Solver::new(
             bodies,
             buffer_pool,
             solve_description,
@@ -191,7 +216,7 @@ impl Simulation {
         let constraint_remover = RealConstraintRemover::with_defaults(buffer_pool, bodies, solver);
 
         // Create island sleeper.
-        let sleeper = Box::into_raw(Box::new(IslandSleeper::new(
+        let sleeper = parts.own(Box::new(IslandSleeper::new(
             bodies,
             solver,
             broad_phase,
@@ -202,7 +227,7 @@ impl Simulation {
         )));
 
         // Create island awakener.
-        let awakener = Box::into_raw(Box::new(IslandAwakener::new(
+        let awakener = parts.own(Box::new(IslandAwakener::new(
             bodies,
             statics,
             solver,
@@ -219,21 +244,21 @@ impl Simulation {
 
         // Create batch compressor.
         let batch_compressor =
-            Box::into_raw(Box::new(BatchCompressor::with_defaults(solver, bodies)));
+            parts.own(Box::new(BatchCompressor::with_defaults(solver, bodies)));
 
         // Create timestepper.
         let timestepper: Box<dyn ITimestepper> =
             timestepper.unwrap_or_else(|| Box::new(DefaultTimestepper::default()));
 
         // Create collision task registries.
-        let collision_task_registry = Box::into_raw(Box::new(
+        let collision_task_registry = parts.own(Box::new(
             DefaultTypes::create_default_collision_task_registry(),
         ));
         let sweep_task_registry =
-            Box::into_raw(Box::new(DefaultTypes::create_default_sweep_task_registry()));
+            parts.own(Box::new(DefaultTypes::create_default_sweep_task_registry()));
 
         // Create narrow phase.
-        let narrow_phase = Box::into_raw(Box::new(NarrowPhaseGeneric::new(
+        let narrow_phase = parts.own(Box::new(NarrowPhaseGeneric::new(
             buffer_pool,
             bodies,
             statics,
@@ -270,7 +295,7 @@ impl Simulation {
             &mut (*narrow_phase).base.constraint_remover as *mut RealConstraintRemover;
 
         // Create broad phase overlap finder.
-        let overlap_finder = Box::into_raw(Box::new(RealOverlapFinder::new(
+        let overlap_finder = parts.own(Box::new(RealOverlapFinder::new(
             narrow_phase,
             broad_phase,
         )));
@@ -296,6 +321,7 @@ impl Simulation {
             buffer_pool,
             timestepper,
             deterministic: false,
+            parts,
         });
 
         // Initialize callbacks (deferred until after all simulation bits are constructed).
@@ -530,6 +556,7 @@ impl Simulation {
             use crate::physics::collidables::shapes::Shapes as RealShapes;
             (&mut *(self.shapes as *mut RealShapes)).dispose();
         }
+        self.parts.free();
     }
 }
 

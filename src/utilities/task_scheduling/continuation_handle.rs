@@ -57,12 +57,12 @@ impl ContinuationHandle {
     /// If the continuation has not been initialized, this will always return false.
     #[inline(always)]
     pub fn completed(&self) -> bool {
-        // C#: continuation->RemainingTaskCounter <= 0 (plain read, NOT volatile/Interlocked)
-        // Relaxed = plain load on all architectures, avoids Rust data-race UB.
+        // Pairs with the AcqRel decrement in `notify_task_completed`: a caller that sees the counter
+        // reach zero goes on to read what the tasks wrote, so their writes must be visible to it.
         self.initialized()
             && unsafe {
                 AtomicI32::from_ptr((*self.continuation).remaining_task_counter.get())
-                    .load(Ordering::Relaxed)
+                    .load(Ordering::Acquire)
                     <= 0
             }
     }

@@ -91,10 +91,7 @@ impl<THandler: IShapeRayHitHandler> IRayLeafTester for BigCompoundLeafTester<'_,
                 normal: &mut hit_normal,
             };
 
-            let child_pose = RigidPose {
-                position: child.local_position,
-                orientation: child.local_orientation,
-            };
+            let child_pose = RigidPose::new(child.local_position, child.local_orientation);
             // trees::RayData and collision_detection::RayData have identical field layout.
             let cd_ray = &*(ray_data as *const RayData);
             self.shapes.ray_test(

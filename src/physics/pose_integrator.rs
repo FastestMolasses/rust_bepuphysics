@@ -265,7 +265,12 @@ impl<TCallbacks: IPoseIntegratorCallbacks> PoseIntegrator<TCallbacks> {
                 count_in_bundle = lanes;
             }
 
-            let lane_indices = Simd::splat(bundle_start_body_index) + lane_index_offsets;
+            // Lanes past the last body are -1, so the gather zeroes them instead of reading
+            // memory that no body has written.
+            let lane_indices = (Simd::splat(bundle_start_body_index) + lane_index_offsets)
+                | BundleIndexing::create_trailing_mask_for_count_in_bundle(
+                    count_in_bundle as usize,
+                );
 
             let mut position = std::mem::MaybeUninit::<Vector3Wide>::uninit();
             let mut orientation = std::mem::MaybeUninit::<QuaternionWide>::uninit();
@@ -318,10 +323,7 @@ impl<TCallbacks: IPoseIntegratorCallbacks> PoseIntegrator<TCallbacks> {
                     &mut *activities_ptr.add(body_index as usize),
                 );
 
-                let mut body_pose = RigidPose {
-                    position: glam::Vec3::ZERO,
-                    orientation: glam::Quat::IDENTITY,
-                };
+                let mut body_pose = RigidPose::IDENTITY;
                 Vector3Wide::read_slot(&position, i, &mut body_pose.position);
                 QuaternionWide::read_slot(&orientation, i, &mut body_pose.orientation);
 

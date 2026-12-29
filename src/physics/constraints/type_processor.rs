@@ -195,7 +195,7 @@ pub trait ITypeProcessor {
     fn add_waking_body_handles_to_batch_references(
         &self,
         type_batch: &TypeBatch,
-        target_batch_referenced_handles: &mut IndexSet,
+        target_batch_referenced_handles: &IndexSet,
     );
 
     /// Adds constraints from a sleeping fallback type batch into the active set's fallback type batch.

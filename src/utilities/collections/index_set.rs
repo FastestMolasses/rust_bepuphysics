@@ -2,6 +2,7 @@ use crate::utilities::memory::buffer::Buffer;
 use crate::utilities::memory::buffer_pool::BufferPool;
 use crate::utilities::memory::unmanaged_mempool::UnmanagedMemoryPool;
 use std::cmp::min;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Collection of unique indices supporting add, remove, and contains operations.
 /// Uses packed bitfields where each bit represents one index's containment state.
@@ -86,10 +87,34 @@ impl IndexSet {
         self.flags[bundle_index] |= slot;
     }
 
-    /// Sets an index in the set without checking capacity or whether it is already set.
     #[inline(always)]
-    pub fn set_unsafely(&mut self, index: i32) {
-        self.set_unsafely_with_bundle(index, index >> Self::SHIFT);
+    fn atomic_flags(&self, bundle_index: i32) -> &AtomicU64 {
+        assert!(bundle_index >= 0 && bundle_index < self.flags.len());
+        // SAFETY: the index is in bounds, and the pool aligns buffers to at least 8 bytes. During a
+        // concurrent phase, all access to the flags goes through this function.
+        unsafe { AtomicU64::from_ptr(self.flags.as_ptr().add(bundle_index as usize) as *mut u64) }
+    }
+
+    /// Like `contains`, for use while one other thread calls `set_concurrent`. May miss an index that
+    /// is being added at the same time.
+    #[inline(always)]
+    pub fn contains_concurrent(&self, index: i32) -> bool {
+        let bundle_index = index >> Self::SHIFT;
+        bundle_index < self.flags.len()
+            && self.atomic_flags(bundle_index).load(Ordering::Relaxed)
+                & (1u64 << (index & Self::MASK))
+                != 0
+    }
+
+    /// Sets an index while other threads call `contains_concurrent`. Capacity must already suffice.
+    /// Only one thread may write to a set at a time: this is a load and a store, not an atomic OR.
+    #[inline(always)]
+    pub fn set_concurrent(&self, index: i32) {
+        let flags = self.atomic_flags(index >> Self::SHIFT);
+        flags.store(
+            flags.load(Ordering::Relaxed) | (1u64 << (index & Self::MASK)),
+            Ordering::Relaxed,
+        );
     }
 
     /// Sets an index in the set without checking whether it is already set.

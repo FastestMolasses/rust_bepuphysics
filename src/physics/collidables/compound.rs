@@ -273,10 +273,7 @@ impl Compound {
         );
 
         if let Some(batch) = shape_batches.get_batch(child.shape_index.type_id() as usize) {
-            let pose = RigidPose {
-                position: rotated_position,
-                orientation: rotated_orientation,
-            };
+            let pose = RigidPose::new(rotated_position, rotated_orientation);
             batch.compute_bounds_by_pose(
                 child.shape_index.index() as usize,
                 &pose,
@@ -333,10 +330,7 @@ impl Compound {
             if hit_handler.allow_test(i as i32) {
                 let child = &self.children[i];
 
-                let child_pose = RigidPose {
-                    position: child.local_position,
-                    orientation: child.local_orientation,
-                };
+                let child_pose = RigidPose::new(child.local_position, child.local_orientation);
 
                 // Build a ray in compound-local space
                 let local_ray = RayData {

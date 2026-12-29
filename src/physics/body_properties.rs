@@ -16,6 +16,8 @@ pub struct RigidPose {
     pub orientation: Quat,
     /// Position of the pose.
     pub position: Vec3,
+    /// The wide gather loads whole 16-byte blocks, so this must be initialized memory, not padding.
+    _pad: f32,
 }
 
 // Ensure layout matches C# [StructLayout(LayoutKind.Sequential, Size = 32, Pack = 1)]
@@ -29,6 +31,7 @@ impl Default for RigidPose {
         Self {
             orientation: Quat::IDENTITY,
             position: Vec3::ZERO,
+            _pad: 0.0,
         }
     }
 }
@@ -38,6 +41,7 @@ impl RigidPose {
     pub const IDENTITY: Self = Self {
         orientation: Quat::IDENTITY,
         position: Vec3::ZERO,
+        _pad: 0.0,
     };
 
     /// Creates a rigid pose with the given position and orientation.
@@ -46,6 +50,7 @@ impl RigidPose {
         Self {
             position,
             orientation,
+            _pad: 0.0,
         }
     }
 
@@ -55,6 +60,7 @@ impl RigidPose {
         Self {
             position,
             orientation: Quat::IDENTITY,
+            _pad: 0.0,
         }
     }
 
@@ -106,6 +112,7 @@ impl From<Quat> for RigidPose {
         Self {
             position: Vec3::ZERO,
             orientation,
+            _pad: 0.0,
         }
     }
 }

@@ -522,6 +522,9 @@ impl Solver {
 
     /// Attempts to locate a spot for a new constraint. Does not perform allocation.
     /// Returns the index of the batch that the constraint would fit in.
+    ///
+    /// The awakener may be adding handles at the same time. A missed handle only makes the answer too
+    /// low, and `try_allocate_in_batch` checks again and moves up, so the final batch is the same.
     pub(crate) fn find_candidate_batch_with_handles(&self, dynamic_handles: &[i32]) -> i32 {
         let (sync_count, _fallback_exists) = self.get_synchronized_batch_count();
         if dynamic_handles.len() == 2 {
@@ -529,7 +532,7 @@ impl Solver {
             let b = dynamic_handles[1];
             for batch_index in 0..sync_count {
                 let handles = &self.batch_referenced_handles.get(batch_index);
-                if !handles.contains(a) && !handles.contains(b) {
+                if !handles.contains_concurrent(a) && !handles.contains_concurrent(b) {
                     return batch_index;
                 }
             }
@@ -539,7 +542,7 @@ impl Solver {
                 if !self
                     .batch_referenced_handles
                     .get(batch_index)
-                    .contains(handle)
+                    .contains_concurrent(handle)
                 {
                     return batch_index;
                 }
@@ -549,7 +552,7 @@ impl Solver {
                 let handles = &self.batch_referenced_handles.get(batch_index);
                 let mut fits = true;
                 for &h in dynamic_handles {
-                    if handles.contains(h) {
+                    if handles.contains_concurrent(h) {
                         fits = false;
                         break;
                     }
@@ -2638,8 +2641,9 @@ impl Solver {
                 std::hint::spin_loop();
                 std::hint::spin_loop();
             }
-            // All workers done. Reset counter for next stage.
-            *completed_ptr = 0;
+            // All workers done. Reset counter for next stage. Atomic because a worker that found no
+            // block to claim may still be reading it.
+            atomic_completed.store(0, Ordering::Relaxed);
         }
     }
 
