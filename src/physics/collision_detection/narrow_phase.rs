@@ -1205,11 +1205,6 @@ impl<TCallbacks: INarrowPhaseCallbacks> NarrowPhaseGeneric<TCallbacks> {
         base.on_preflush = Some(Self::preflush_trampoline);
         base.on_postflush = Some(Self::postflush_trampoline);
 
-        // NOTE: Do NOT initialize freshness_checker here.
-        // The pair_cache/constraint_remover raw pointers would be invalidated when `base` is
-        // moved into `Self`. The caller must call `init_freshness_checker()` after the struct
-        // is at its final heap location (e.g., after Box::new).
-
         Self {
             base,
             callbacks,
@@ -1220,15 +1215,12 @@ impl<TCallbacks: INarrowPhaseCallbacks> NarrowPhaseGeneric<TCallbacks> {
         }
     }
 
-    /// Initialize the freshness checker with stable pointers.
-    /// Must be called after the struct is at its final heap location.
+    /// Enable freshness checks. Borrow the cache and remover at each check,
+    /// since writes between frames invalidate pointers derived at startup.
     pub unsafe fn init_freshness_checker(&mut self) {
-        let pair_cache_ptr = &mut self.base.pair_cache as *mut PairCache;
-        let constraint_remover_ptr = &mut self.base.constraint_remover as *mut ConstraintRemover;
-        self.base.freshness_checker = Some(FreshnessChecker::new(
-            pair_cache_ptr,
-            constraint_remover_ptr,
-        ));
+        self.base.freshness_checker = Some(FreshnessChecker {
+            cached_dispatcher: None,
+        });
     }
 
     /// Trampoline for OnPreflush: casts base NarrowPhase pointer back to NarrowPhaseGeneric<T>.
@@ -1801,7 +1793,13 @@ impl<TCallbacks: INarrowPhaseCallbacks> NarrowPhaseGeneric<TCallbacks> {
             PreflushJobType::CheckFreshness => {
                 if let Some(ref mut checker) = self.base.freshness_checker {
                     unsafe {
-                        checker.check_freshness_in_region(_worker_index, job.start, job.end);
+                        checker.check_freshness_in_region(
+                            &raw mut self.base.pair_cache,
+                            &raw mut self.base.constraint_remover,
+                            _worker_index,
+                            job.start,
+                            job.end,
+                        );
                     }
                 }
             }
@@ -1951,7 +1949,13 @@ impl<TCallbacks: INarrowPhaseCallbacks> NarrowPhaseGeneric<TCallbacks> {
         // Check freshness.
         if let Some(ref mut checker) = self.base.freshness_checker {
             unsafe {
-                checker.check_freshness_in_region(0, 0, original_mapping_count);
+                checker.check_freshness_in_region(
+                    &raw mut self.base.pair_cache,
+                    &raw mut self.base.constraint_remover,
+                    0,
+                    0,
+                    original_mapping_count,
+                );
             }
         }
     }

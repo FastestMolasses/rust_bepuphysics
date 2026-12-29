@@ -6,8 +6,6 @@ use crate::utilities::thread_dispatcher::IThreadDispatcher;
 /// Checks for stale collision pairs by reading freshness bytes in bulk (8 at a time)
 /// and enqueuing removals for any pair that was not refreshed during the current frame.
 pub(crate) struct FreshnessChecker {
-    pair_cache: *mut PairCache,
-    constraint_remover: *mut ConstraintRemover,
     pub(crate) cached_dispatcher: Option<*mut dyn IThreadDispatcher>,
 }
 
@@ -15,23 +13,17 @@ pub(crate) struct FreshnessChecker {
 pub(crate) use super::constraint_remover::ConstraintRemover;
 
 impl FreshnessChecker {
-    pub fn new(pair_cache: *mut PairCache, constraint_remover: *mut ConstraintRemover) -> Self {
-        Self {
-            pair_cache,
-            constraint_remover,
-            cached_dispatcher: None,
-        }
-    }
-
     /// Checks freshness in a specific region, enqueuing removals for stale pairs.
     /// Uses 8-byte-wide reads for bulk checking.
     pub unsafe fn check_freshness_in_region(
         &self,
+        pair_cache: *mut PairCache,
+        constraint_remover: *mut ConstraintRemover,
         worker_index: i32,
         start_index: i32,
         end_index: i32,
     ) {
-        let pair_cache = &*self.pair_cache;
+        let freshness = (*pair_cache).pair_freshness;
         let count = end_index - start_index;
         let wide_count = count >> 3;
         let remainder = count - (wide_count << 3);
@@ -41,7 +33,7 @@ impl FreshnessChecker {
         );
 
         // We check 8 pairs simultaneously by reading a u64.
-        let freshness_ptr = pair_cache.pair_freshness.as_ptr();
+        let freshness_ptr = freshness.as_ptr();
         let start = freshness_ptr.add(start_index as usize) as *const u64;
 
         for i in 0..wide_count {
@@ -52,36 +44,76 @@ impl FreshnessChecker {
                 if (freshness_batch & 0x0000_0000_FFFF_FFFF) < 0x0000_0000_FFFF_FFFF {
                     if (freshness_batch & 0x0000_0000_0000_FFFF) < 0x0000_0000_0000_FFFF {
                         if (freshness_batch & 0x0000_0000_0000_00FF) == 0 {
-                            self.enqueue_stale_removal(worker_index, start_of_wide);
+                            self.enqueue_stale_removal(
+                                pair_cache,
+                                constraint_remover,
+                                worker_index,
+                                start_of_wide,
+                            );
                         }
                         if (freshness_batch & 0x0000_0000_0000_FF00) == 0 {
-                            self.enqueue_stale_removal(worker_index, start_of_wide + 1);
+                            self.enqueue_stale_removal(
+                                pair_cache,
+                                constraint_remover,
+                                worker_index,
+                                start_of_wide + 1,
+                            );
                         }
                     }
                     if (freshness_batch & 0x0000_0000_FFFF_0000) < 0x0000_0000_FFFF_0000 {
                         if (freshness_batch & 0x0000_0000_00FF_0000) == 0 {
-                            self.enqueue_stale_removal(worker_index, start_of_wide + 2);
+                            self.enqueue_stale_removal(
+                                pair_cache,
+                                constraint_remover,
+                                worker_index,
+                                start_of_wide + 2,
+                            );
                         }
                         if (freshness_batch & 0x0000_0000_FF00_0000) == 0 {
-                            self.enqueue_stale_removal(worker_index, start_of_wide + 3);
+                            self.enqueue_stale_removal(
+                                pair_cache,
+                                constraint_remover,
+                                worker_index,
+                                start_of_wide + 3,
+                            );
                         }
                     }
                 }
                 if (freshness_batch & 0xFFFF_FFFF_0000_0000) < 0xFFFF_FFFF_0000_0000 {
                     if (freshness_batch & 0x0000_FFFF_0000_0000) < 0x0000_FFFF_0000_0000 {
                         if (freshness_batch & 0x0000_00FF_0000_0000) == 0 {
-                            self.enqueue_stale_removal(worker_index, start_of_wide + 4);
+                            self.enqueue_stale_removal(
+                                pair_cache,
+                                constraint_remover,
+                                worker_index,
+                                start_of_wide + 4,
+                            );
                         }
                         if (freshness_batch & 0x0000_FF00_0000_0000) == 0 {
-                            self.enqueue_stale_removal(worker_index, start_of_wide + 5);
+                            self.enqueue_stale_removal(
+                                pair_cache,
+                                constraint_remover,
+                                worker_index,
+                                start_of_wide + 5,
+                            );
                         }
                     }
                     if (freshness_batch & 0xFFFF_0000_0000_0000) < 0xFFFF_0000_0000_0000 {
                         if (freshness_batch & 0x00FF_0000_0000_0000) == 0 {
-                            self.enqueue_stale_removal(worker_index, start_of_wide + 6);
+                            self.enqueue_stale_removal(
+                                pair_cache,
+                                constraint_remover,
+                                worker_index,
+                                start_of_wide + 6,
+                            );
                         }
                         if (freshness_batch & 0xFF00_0000_0000_0000) == 0 {
-                            self.enqueue_stale_removal(worker_index, start_of_wide + 7);
+                            self.enqueue_stale_removal(
+                                pair_cache,
+                                constraint_remover,
+                                worker_index,
+                                start_of_wide + 7,
+                            );
                         }
                     }
                 }
@@ -89,16 +121,22 @@ impl FreshnessChecker {
         }
         // Check the remainder of the bytes one by one.
         for i in (end_index - remainder)..end_index {
-            if *pair_cache.pair_freshness.get(i) == 0 {
-                self.enqueue_stale_removal(worker_index, i);
+            if *freshness.get(i) == 0 {
+                self.enqueue_stale_removal(pair_cache, constraint_remover, worker_index, i);
             }
         }
     }
 
     #[inline(always)]
-    unsafe fn enqueue_stale_removal(&self, worker_index: i32, pair_index: i32) {
-        let pair_cache = &mut *self.pair_cache;
-        let constraint_remover = &mut *self.constraint_remover;
+    unsafe fn enqueue_stale_removal(
+        &self,
+        pair_cache: *mut PairCache,
+        constraint_remover: *mut ConstraintRemover,
+        worker_index: i32,
+        pair_index: i32,
+    ) {
+        let pair_cache = &mut *pair_cache;
+        let constraint_remover = &mut *constraint_remover;
 
         // Note: we grab the *old* handle, because the current frame's constraint caches do not contain this pair.
         let constraint_handle = pair_cache.get_old_constraint_handle(pair_index);
