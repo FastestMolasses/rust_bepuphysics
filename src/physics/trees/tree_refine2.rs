@@ -21,7 +21,7 @@ struct ReifyRefinementContext {
     refinement_nodes: *mut Buffer<Node>,
     start_index: i32,
     end_index: i32,
-    tree: *mut Tree,
+    tree: *const Tree,
 }
 
 /// Context for the top-level MT refinement dispatch.
@@ -181,7 +181,7 @@ impl BinaryHeap {
 
 impl Tree {
     fn reify_root_refinement_node_child(
-        &mut self,
+        &self,
         index: &mut i32,
         refinement_node_indices: &QuickList<i32>,
         real_node_index: i32,
@@ -189,8 +189,9 @@ impl Tree {
     ) {
         if *index < 0 {
             // Leaf child.
+            // SAFETY: Only the task reifying this leaf's unique parent writes its slot.
             unsafe {
-                *self.leaves.get_mut(Self::encode(*index)) =
+                *self.leaves.get_ptr(Self::encode(*index)).cast_mut() =
                     Leaf::new(real_node_index, child_index_in_parent);
             }
         } else {
@@ -201,8 +202,10 @@ impl Tree {
                 // Internal node NOT part of refinement; strip the flag.
                 *index &= !FLAG_FOR_ROOT_REFINEMENT_SUBTREE;
             }
+            // SAFETY: Only the parent writes this link, including at a subtree
+            // boundary where the subtree task never writes its own root link.
             unsafe {
-                let metanode = self.metanodes.get_mut(*index);
+                let metanode = &mut *self.metanodes.get_ptr(*index).cast_mut();
                 metanode.parent = real_node_index;
                 metanode.index_in_parent = child_index_in_parent;
             }
@@ -214,10 +217,11 @@ impl Tree {
         end_index: i32,
         node_indices: &QuickList<i32>,
         refinement_nodes: &Buffer<Node>,
-        tree: &mut Tree,
+        tree: &Tree,
     ) {
         for i in start_index..end_index {
             let real_node_index = node_indices[i];
+            // SAFETY: The caller partitions the staging nodes into disjoint ranges.
             let refined_node =
                 unsafe { &mut *(refinement_nodes.as_ptr() as *mut Node).add(i as usize) };
             tree.reify_root_refinement_node_child(
@@ -232,6 +236,7 @@ impl Tree {
                 real_node_index,
                 1,
             );
+            // SAFETY: Each internal index occurs once in the disjoint target sets.
             unsafe {
                 *(tree.nodes.as_ptr() as *mut Node).add(real_node_index as usize) = *refined_node;
             }
@@ -239,7 +244,7 @@ impl Tree {
     }
 
     fn reify_root_refinement_st(
-        &mut self,
+        &self,
         refinement_node_indices: &QuickList<i32>,
         refinement_nodes: &Buffer<Node>,
     ) {
@@ -253,7 +258,7 @@ impl Tree {
     }
 
     fn reify_subtree_refinement_node_child(
-        &mut self,
+        &self,
         index: &mut i32,
         refinement_node_indices: &QuickList<i32>,
         real_node_index: i32,
@@ -261,15 +266,18 @@ impl Tree {
     ) {
         if *index < 0 {
             // Leaf child.
+            // SAFETY: Only the task reifying this leaf's unique parent writes its slot.
             unsafe {
-                *self.leaves.get_mut(Self::encode(*index)) =
+                *self.leaves.get_ptr(Self::encode(*index)).cast_mut() =
                     Leaf::new(real_node_index, child_index_in_parent);
             }
         } else {
             // Internal node part of the refinement; remap.
             *index = refinement_node_indices[*index];
+            // SAFETY: Only the parent writes this link, including at a subtree
+            // boundary where the subtree task never writes its own root link.
             unsafe {
-                let metanode = self.metanodes.get_mut(*index);
+                let metanode = &mut *self.metanodes.get_ptr(*index).cast_mut();
                 metanode.parent = real_node_index;
                 metanode.index_in_parent = child_index_in_parent;
             }
@@ -281,10 +289,11 @@ impl Tree {
         end_index: i32,
         node_indices: &QuickList<i32>,
         refinement_nodes: &Buffer<Node>,
-        tree: &mut Tree,
+        tree: &Tree,
     ) {
         for i in start_index..end_index {
             let real_node_index = node_indices[i];
+            // SAFETY: The caller partitions the staging nodes into disjoint ranges.
             let refined_node =
                 unsafe { &mut *(refinement_nodes.as_ptr() as *mut Node).add(i as usize) };
             tree.reify_subtree_refinement_node_child(
@@ -299,6 +308,7 @@ impl Tree {
                 real_node_index,
                 1,
             );
+            // SAFETY: Each internal index occurs once in the disjoint target sets.
             unsafe {
                 *(tree.nodes.as_ptr() as *mut Node).add(real_node_index as usize) = *refined_node;
             }
@@ -306,7 +316,7 @@ impl Tree {
     }
 
     fn reify_subtree_refinement_st(
-        &mut self,
+        &self,
         refinement_node_indices: &QuickList<i32>,
         refinement_nodes: &Buffer<Node>,
     ) {
@@ -327,13 +337,14 @@ impl Tree {
         _worker_index: i32,
         _dispatcher: &dyn IThreadDispatcher,
     ) {
+        // SAFETY: The spawning worker keeps these descriptors fixed until join.
         let ctx = &*(untyped_context as *const ReifyRefinementContext);
         Self::reify_root_refinement_range(
             ctx.start_index,
             ctx.end_index,
             &*ctx.refinement_node_indices,
             &*ctx.refinement_nodes,
-            &mut *ctx.tree,
+            &*ctx.tree,
         );
     }
 
@@ -362,7 +373,7 @@ impl Tree {
         );
         let tasks = task_scratch.as_mut_ptr();
         let contexts = context_scratch.as_mut_ptr();
-        let tree_ptr = self as *const Tree as *mut Tree;
+        let tree_ptr = self as *const Tree;
 
         let mut previous_end = 0i32;
         for i in 0..target_task_count as usize {
@@ -398,13 +409,14 @@ impl Tree {
         _worker_index: i32,
         _dispatcher: &dyn IThreadDispatcher,
     ) {
+        // SAFETY: The spawning worker keeps these descriptors fixed until join.
         let ctx = &*(untyped_context as *const ReifyRefinementContext);
         Self::reify_subtree_refinement_range(
             ctx.start_index,
             ctx.end_index,
             &*ctx.refinement_node_indices,
             &*ctx.refinement_nodes,
-            &mut *ctx.tree,
+            &*ctx.tree,
         );
     }
 
@@ -433,7 +445,7 @@ impl Tree {
         );
         let tasks = task_scratch.as_mut_ptr();
         let contexts = context_scratch.as_mut_ptr();
-        let tree_ptr = self as *const Tree as *mut Tree;
+        let tree_ptr = self as *const Tree;
 
         let mut previous_end = 0i32;
         for i in 0..target_task_count as usize {
@@ -471,8 +483,11 @@ impl Tree {
         worker_index: i32,
         dispatcher: &dyn IThreadDispatcher,
     ) {
-        let context = &mut *(untyped_context as *mut RefinementContext);
-        let pool = &mut *dispatcher.worker_pool_ptr(worker_index);
+        // SAFETY: refine2_internal keeps the context frozen until join. Only
+        // this worker uses its pool, but it can run nested tasks while waiting,
+        // so no pool borrow may span a build, dispatch or reification.
+        let context = &*(untyped_context as *const RefinementContext);
+        let pool = dispatcher.worker_pool_ptr(worker_index);
 
         let task_count = ((context.target_task_budget as f32 * context.root_refinement_size as f32
             / (context.root_refinement_size + context.total_leaf_count_in_subtrees) as f32)
@@ -480,9 +495,9 @@ impl Tree {
             .max(1);
 
         let mut root_refinement_subtrees =
-            QuickList::<NodeChild>::with_capacity(context.root_refinement_size, pool);
+            QuickList::<NodeChild>::with_capacity(context.root_refinement_size, &mut *pool);
         let mut root_refinement_node_indices =
-            QuickList::<i32>::with_capacity(context.root_refinement_size, pool);
+            QuickList::<i32>::with_capacity(context.root_refinement_size, &mut *pool);
 
         if context.use_priority_queue {
             context
@@ -490,7 +505,7 @@ impl Tree {
                 .collect_subtrees_for_root_refinement_with_priority_queue(
                     context.root_refinement_size,
                     context.subtree_refinement_size,
-                    pool,
+                    &mut *pool,
                     &context.subtree_refinement_targets,
                     &mut root_refinement_node_indices,
                     &mut root_refinement_subtrees,
@@ -499,7 +514,7 @@ impl Tree {
             context.tree.collect_subtrees_for_root_refinement(
                 context.root_refinement_size,
                 context.subtree_refinement_size,
-                pool,
+                &mut *pool,
                 &context.subtree_refinement_targets,
                 &mut root_refinement_node_indices,
                 &mut root_refinement_subtrees,
@@ -511,7 +526,7 @@ impl Tree {
             root_refinement_subtrees.count - 1
         );
         let mut root_refinement_nodes: Buffer<Node> =
-            pool.take(root_refinement_node_indices.count);
+            (*pool).take(root_refinement_node_indices.count);
         if task_count > 1 {
             Tree::binned_build_static(
                 root_refinement_subtrees
@@ -520,7 +535,7 @@ impl Tree {
                 root_refinement_nodes,
                 Buffer::default(),
                 Buffer::default(),
-                Some(pool as *mut BufferPool),
+                Some(pool),
                 Some(dispatcher),
                 Some(context.task_stack),
                 worker_index,
@@ -548,7 +563,7 @@ impl Tree {
                 root_refinement_nodes,
                 Buffer::default(),
                 Buffer::default(),
-                Some(pool as *mut BufferPool),
+                Some(pool),
                 None,
                 None,
                 worker_index,
@@ -565,9 +580,9 @@ impl Tree {
                 .reify_root_refinement_st(&root_refinement_node_indices, &root_refinement_nodes);
         }
 
-        root_refinement_subtrees.dispose(pool);
-        root_refinement_node_indices.dispose(pool);
-        pool.return_buffer(&mut root_refinement_nodes);
+        root_refinement_subtrees.dispose(&mut *pool);
+        root_refinement_node_indices.dispose(&mut *pool);
+        (*pool).return_buffer(&mut root_refinement_nodes);
     }
 
     unsafe fn execute_subtree_refinement_task(
@@ -576,8 +591,11 @@ impl Tree {
         worker_index: i32,
         dispatcher: &dyn IThreadDispatcher,
     ) {
-        let context = &mut *(untyped_context as *mut RefinementContext);
-        let pool = &mut *dispatcher.worker_pool_ptr(worker_index);
+        // SAFETY: refine2_internal keeps the context frozen until join. Only
+        // this worker uses its pool, but it can run nested tasks while waiting,
+        // so no pool borrow may span a build, dispatch or reification.
+        let context = &*(untyped_context as *const RefinementContext);
+        let pool = dispatcher.worker_pool_ptr(worker_index);
 
         let refinement_root_node = &*context
             .tree
@@ -592,10 +610,10 @@ impl Tree {
             .max(1);
 
         let mut subtree_refinement_node_indices =
-            QuickList::<i32>::with_capacity(context.subtree_refinement_size, pool);
+            QuickList::<i32>::with_capacity(context.subtree_refinement_size, &mut *pool);
         let mut subtree_refinement_leaves =
-            QuickList::<NodeChild>::with_capacity(context.subtree_refinement_size, pool);
-        let subtree_stack_buffer: Buffer<i32> = pool.take(context.subtree_refinement_size);
+            QuickList::<NodeChild>::with_capacity(context.subtree_refinement_size, &mut *pool);
+        let subtree_stack_buffer: Buffer<i32> = (*pool).take(context.subtree_refinement_size);
 
         context.tree.collect_subtrees_for_subtree_refinement(
             subtree_refinement_target as i32,
@@ -604,7 +622,7 @@ impl Tree {
             &mut subtree_refinement_leaves,
         );
 
-        let mut refinement_nodes: Buffer<Node> = pool.take(subtree_refinement_node_indices.count);
+        let mut refinement_nodes: Buffer<Node> = (*pool).take(subtree_refinement_node_indices.count);
 
         if task_count > 1 {
             Tree::binned_build_static(
@@ -614,7 +632,7 @@ impl Tree {
                 refinement_nodes,
                 Buffer::default(),
                 Buffer::default(),
-                Some(pool as *mut BufferPool),
+                Some(pool),
                 Some(dispatcher),
                 Some(context.task_stack),
                 worker_index,
@@ -642,7 +660,7 @@ impl Tree {
                 refinement_nodes,
                 Buffer::default(),
                 Buffer::default(),
-                Some(pool as *mut BufferPool),
+                Some(pool),
                 None,
                 None,
                 worker_index,
@@ -663,21 +681,21 @@ impl Tree {
         // returned buffer in this function (verified against the emitted assembly).
         #[allow(clippy::redundant_locals)]
         let mut refinement_nodes = refinement_nodes;
-        pool.return_buffer(&mut refinement_nodes);
-        subtree_refinement_node_indices.dispose(pool);
-        subtree_refinement_leaves.dispose(pool);
+        (*pool).return_buffer(&mut refinement_nodes);
+        subtree_refinement_node_indices.dispose(&mut *pool);
+        subtree_refinement_leaves.dispose(&mut *pool);
         let mut subtree_stack_buffer = subtree_stack_buffer;
-        pool.return_buffer(&mut subtree_stack_buffer);
+        (*pool).return_buffer(&mut subtree_stack_buffer);
     }
 
     /// Internal MT Refine2 dispatch.
-    unsafe fn refine2_internal(
+    pub(crate) unsafe fn refine2_internal(
         &mut self,
         root_refinement_size: i32,
         subtree_refinement_start_index: &mut i32,
         subtree_refinement_count: i32,
         subtree_refinement_size: i32,
-        pool: &mut BufferPool,
+        pool: *mut BufferPool,
         worker_index: i32,
         task_stack: *mut TaskStack,
         thread_dispatcher: &dyn IThreadDispatcher,
@@ -696,7 +714,9 @@ impl Tree {
             return;
         }
         let mut subtree_refinement_count = subtree_refinement_count;
-        let subtree_refinement_size = subtree_refinement_size.min(self.leaf_count);
+        // Root collection checks for targets only when crossing the size
+        // threshold. Even if both root children are targets, it must stop there.
+        let subtree_refinement_size = subtree_refinement_size.min(self.leaf_count - 1);
         if subtree_refinement_size <= 0 {
             subtree_refinement_count = 0;
         }
@@ -712,7 +732,7 @@ impl Tree {
         ) as i32
             * Vector::<i32>::LEN as i32;
         let mut subtree_refinement_targets =
-            QuickList::<i32>::with_capacity(subtree_refinement_capacity, pool);
+            QuickList::<i32>::with_capacity(subtree_refinement_capacity, &mut *pool);
         self.find_subtree_refinement_targets(
             subtree_refinement_size,
             subtree_refinement_count,
@@ -728,7 +748,13 @@ impl Tree {
 
         let root_refinement_count = if root_refinement_size > 0 { 1 } else { 0 };
         let task_count = root_refinement_count + subtree_refinement_targets.count;
-        let mut tasks: Buffer<Task> = pool.take(task_count);
+        // No subtree is refinable if every candidate has at most two leaves.
+        // With no task to finish, a stop continuation would never run.
+        if task_count == 0 {
+            subtree_refinement_targets.dispose(&mut *pool);
+            return;
+        }
+        let mut tasks: Buffer<Task> = (*pool).take(task_count);
 
         let mut total_leaf_count_in_subtrees = 0i32;
         for i in 0..subtree_refinement_targets.count {
@@ -752,17 +778,20 @@ impl Tree {
             tree: *self, // copy
         };
 
+        // SAFETY: Target collection stops at each selected subtree and root
+        // collection treats those roots as opaque children. Each task owns
+        // distinct nodes. Only their immutable descriptors are shared.
         for i in 0..context.subtree_refinement_targets.count {
             *tasks.get_mut(i) = Task::with_context(
                 Self::execute_subtree_refinement_task,
-                &mut context as *mut RefinementContext as *mut c_void,
+                (&raw const context).cast_mut().cast(),
                 context.subtree_refinement_targets[i] as i64,
             );
         }
         if root_refinement_size > 0 {
             *tasks.get_mut(task_count - 1) = Task::with_context(
                 Self::execute_root_refinement_task,
-                &mut context as *mut RefinementContext as *mut c_void,
+                (&raw const context).cast_mut().cast(),
                 0,
             );
         }
@@ -782,8 +811,8 @@ impl Tree {
             (*task_stack).run_tasks_unfiltered(tasks_slice, worker_index, thread_dispatcher, 0);
         }
 
-        pool.return_buffer(&mut tasks);
-        context.subtree_refinement_targets.dispose(pool);
+        (*pool).return_buffer(&mut tasks);
+        context.subtree_refinement_targets.dispose(&mut *pool);
     }
 
     /// MT Refine2 with internally managed dispatch. Creates its own TaskStack.
@@ -938,6 +967,7 @@ impl Tree {
         {
             *start_index = 0;
             let remaining_leaves = initial_start;
+            let before_wrap = refinement_targets.count;
             self.find_subtree_refinement_targets_recursive(
                 0,
                 0,
@@ -947,6 +977,13 @@ impl Tree {
                 remaining_leaves,
                 refinement_targets,
             );
+            // A previous frame can leave the cursor inside a subtree. Only
+            // that subtree can straddle the cut and be selected on both passes.
+            if before_wrap > 0 && refinement_targets.count > before_wrap
+                && refinement_targets[0] == refinement_targets[refinement_targets.count - 1]
+            {
+                refinement_targets.count -= 1;
+            }
         }
     }
 

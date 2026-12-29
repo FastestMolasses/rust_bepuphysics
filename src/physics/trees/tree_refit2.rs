@@ -544,9 +544,8 @@ impl Tree {
         (*(*context).task_stack).request_stop();
     }
 
-    unsafe fn refit2_with_cache_opt_internal_mt(
+    pub(crate) unsafe fn refit2_with_cache_opt_internal_mt(
         &mut self,
-        _pool: &mut BufferPool,
         dispatcher: &dyn IThreadDispatcher,
         task_stack: *mut TaskStack,
         worker_index: i32,
@@ -620,7 +619,6 @@ impl Tree {
         let old_nodes = self.nodes;
         self.nodes = pool.take::<Node>(old_nodes.len());
         self.refit2_with_cache_opt_internal_mt(
-            pool,
             dispatcher,
             &mut task_stack,
             0,
@@ -652,7 +650,6 @@ impl Tree {
         let old_nodes = self.nodes;
         self.nodes = pool.take::<Node>(old_nodes.len());
         self.refit2_with_cache_opt_internal_mt(
-            pool,
             dispatcher,
             task_stack,
             worker_index,
@@ -671,14 +668,13 @@ impl Tree {
     pub unsafe fn refit2_with_cache_optimization_from_source_mt(
         &mut self,
         source_nodes: Buffer<Node>,
-        pool: &mut BufferPool,
+        _pool: &mut BufferPool,
         dispatcher: &dyn IThreadDispatcher,
         task_stack: *mut TaskStack,
         worker_index: i32,
         target_task_count: i32,
     ) {
         self.refit2_with_cache_opt_internal_mt(
-            pool,
             dispatcher,
             task_stack,
             worker_index,

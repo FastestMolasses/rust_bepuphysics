@@ -72,3 +72,49 @@ fn refine() {
         start.set(s);
     });
 }
+
+#[test]
+fn concurrent_refinements() {
+    let dispatcher = ThreadDispatcher::new(7, 16384);
+    let mut pool = BufferPool::new_default();
+    let mut tree = build(&mut pool, 256);
+    let mut start = 0;
+    // Many small subtrees compete with the root. A second pass splits
+    // reification of both the root and the larger subtrees across workers.
+    for (count, size, priority) in [(16, 8, false), (3, 32, true)] {
+        // SAFETY: This test owns the tree, pool and idle dispatcher until join.
+        unsafe { tree.refine2_mt(48, &mut start, count, size, &mut pool, &dispatcher, true, priority) };
+        tree.validate();
+    }
+    tree.dispose(&mut pool);
+    pool.clear();
+}
+
+#[test]
+fn overlapping_refinement_targets() {
+    let dispatcher = ThreadDispatcher::new(4, 16384);
+    let mut pool = BufferPool::new_default();
+    // Start inside a target and request enough tasks to wrap. Also try
+    // a size covering the entire tree, with the root task enabled.
+    for size in [4, 16] {
+        let mut tree = build(&mut pool, 16);
+        let mut start = 1;
+        // SAFETY: The tree and both scratch resources are exclusive until join.
+        unsafe { tree.refine2_mt(8, &mut start, 8, size, &mut pool, &dispatcher, true, false) };
+        tree.validate();
+        tree.dispose(&mut pool);
+    }
+    pool.clear();
+}
+
+#[test]
+fn empty_refinement_dispatch() {
+    let dispatcher = ThreadDispatcher::new(2, 16384);
+    let mut pool = BufferPool::new_default();
+    let mut tree = build(&mut pool, 4);
+    // SAFETY: The test owns the tree and dispatcher. Neither child needs refinement.
+    unsafe { tree.refine2_mt(0, &mut 0, 1, 2, &mut pool, &dispatcher, true, false) };
+    tree.validate();
+    tree.dispose(&mut pool);
+    pool.clear();
+}

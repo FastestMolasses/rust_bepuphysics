@@ -178,16 +178,20 @@ unsafe fn active_entrypoint_task(
     dispatcher: &dyn IThreadDispatcher,
 ) {
     let context = &mut *(untyped_context as *mut BroadPhaseRefinementContext);
-    let pool = &mut *dispatcher.worker_pool_ptr(worker_index);
-    context.tree.refine2_mt_with_task_stack(
+    // SAFETY: One entry task owns this tree. Nested tasks can reuse this
+    // worker's pool, so pass its raw pointer across the dispatch.
+    let pool = dispatcher.worker_pool_ptr(worker_index);
+    context.tree.refine2_internal(
         context.root_refinement_size,
         &mut context.subtree_refinement_start_index,
         context.subtree_refinement_count,
         context.subtree_refinement_size,
         pool,
-        dispatcher,
-        context.task_stack,
         worker_index,
+        context.task_stack,
+        dispatcher,
+        false,
+        dispatcher.thread_count(),
         context.target_task_count,
         context.deterministic,
         context.use_priority_queue,
@@ -195,13 +199,13 @@ unsafe fn active_entrypoint_task(
     // Now refit with cache optimization.
     let source_nodes = context.tree.nodes;
     context.tree.nodes = context.target_nodes;
-    context.tree.refit2_with_cache_optimization_from_source_mt(
-        source_nodes,
-        pool,
+    context.tree.refit2_with_cache_opt_internal_mt(
         dispatcher,
         context.task_stack,
         worker_index,
         context.target_total_task_count,
+        false,
+        source_nodes,
     );
 }
 
@@ -213,16 +217,20 @@ unsafe fn static_entrypoint_task(
     dispatcher: &dyn IThreadDispatcher,
 ) {
     let context = &mut *(untyped_context as *mut BroadPhaseRefinementContext);
-    let pool = &mut *dispatcher.worker_pool_ptr(worker_index);
-    context.tree.refine2_mt_with_task_stack(
+    // SAFETY: One entry task owns this tree. Nested tasks can reuse this
+    // worker's pool, so pass its raw pointer across the dispatch.
+    let pool = dispatcher.worker_pool_ptr(worker_index);
+    context.tree.refine2_internal(
         context.root_refinement_size,
         &mut context.subtree_refinement_start_index,
         context.subtree_refinement_count,
         context.subtree_refinement_size,
         pool,
-        dispatcher,
-        context.task_stack,
         worker_index,
+        context.task_stack,
+        dispatcher,
+        false,
+        dispatcher.thread_count(),
         context.target_task_count,
         context.deterministic,
         context.use_priority_queue,
