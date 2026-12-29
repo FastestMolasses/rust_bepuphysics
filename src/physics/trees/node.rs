@@ -1,7 +1,8 @@
 use glam::Vec3;
 
 /// A child node in a tree structure, containing bounding box and metadata.
-#[repr(C)]
+// The binned builder reads children as `BoundingBox4`, which needs 16 bytes. The size stays 32.
+#[repr(C, align(16))]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NodeChild {
     /// Minimum bounds of the bounding box
