@@ -1,13 +1,10 @@
 // Translated from BepuPhysics/CollisionDetection/FreshnessChecker.cs
 
 use crate::physics::collision_detection::pair_cache::PairCache;
-use crate::utilities::thread_dispatcher::IThreadDispatcher;
 
 /// Checks for stale collision pairs by reading freshness bytes in bulk (8 at a time)
 /// and enqueuing removals for any pair that was not refreshed during the current frame.
-pub(crate) struct FreshnessChecker {
-    pub(crate) cached_dispatcher: Option<*mut dyn IThreadDispatcher>,
-}
+pub(crate) struct FreshnessChecker;
 
 /// Placeholder for ConstraintRemover — defined in constraint_remover.rs
 pub(crate) use super::constraint_remover::ConstraintRemover;
@@ -142,7 +139,9 @@ impl FreshnessChecker {
         let constraint_handle = pair_cache.get_old_constraint_handle(pair_index);
         constraint_remover.enqueue_removal(worker_index, constraint_handle);
 
-        let pool = if let Some(dispatcher) = self.cached_dispatcher {
+        // The pool that the list came from. With one thread that is the main pool, even if there is a
+        // dispatcher.
+        let pool = if let Some(dispatcher) = pair_cache.cached_dispatcher {
             let dispatcher = &*dispatcher;
             dispatcher.worker_pool_ptr(worker_index)
         } else {

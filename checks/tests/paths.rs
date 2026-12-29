@@ -111,3 +111,31 @@ fn threads_do_not_change_the_result() {
     };
     assert_eq!(run(1), run(6));
 }
+
+/// When many pairs separate at once, the list of removed pairs outgrows its first block, which must go
+/// back to the pool that it came from.
+#[test]
+#[cfg_attr(miri, ignore = "Too slow to interpret")]
+fn many_pairs_separate_at_once() {
+    for (threads, deterministic) in [(1, false), (1, true), (4, false), (4, true)] {
+        let dispatcher = ThreadDispatcher::new(threads, 16384);
+        let solve = SolveDescription::with_defaults(2, 1);
+        let mut sim = TestSim::with_config(Vec3::ZERO, solve, 1.0);
+        sim.simulation.deterministic = deterministic;
+        for i in 0..1000 {
+            let (x, y, z) = ((i % 10) as f32, (i / 100) as f32, (i / 10 % 10) as f32);
+            sim.add_dynamic(&Sphere::new(0.5), 0.98 * Vec3::new(x, y, z), 1.0);
+        }
+        for _ in 0..3 {
+            for scale in [1.0, 3.0, 1.0 / 3.0] {
+                let bodies = unsafe { (*sim.simulation.bodies).active_set_mut() };
+                for i in 0..bodies.count {
+                    bodies.dynamics_state.get_mut(i).motion.pose.position *= scale;
+                }
+                sim.simulation.timestep(DT, Some(&dispatcher));
+            }
+        }
+        assert_all_finite(&sim.snapshot(), "after separating");
+        sim.dispose_and_check_pool();
+    }
+}

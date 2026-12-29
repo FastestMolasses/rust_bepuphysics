@@ -1221,9 +1221,7 @@ impl<TCallbacks: INarrowPhaseCallbacks> NarrowPhaseGeneric<TCallbacks> {
     /// Enable freshness checks. Borrow the cache and remover at each check,
     /// since writes between frames invalidate pointers derived at startup.
     pub unsafe fn init_freshness_checker(&mut self) {
-        self.base.freshness_checker = Some(FreshnessChecker {
-            cached_dispatcher: None,
-        });
+        self.base.freshness_checker = Some(FreshnessChecker);
     }
 
     /// Trampoline for OnPreflush: casts base NarrowPhase pointer back to NarrowPhaseGeneric<T>.
@@ -2196,20 +2194,8 @@ impl<TCallbacks: INarrowPhaseCallbacks> NarrowPhaseGeneric<TCallbacks> {
             self.preflush_jobs.clear();
             let pool = unsafe { &mut *self.base.pool };
             // Create freshness check jobs.
-            // IMPORTANT: Must set cached_dispatcher on the freshness checker so that
-            // enqueue_stale_removal uses per-worker pools instead of the shared main pool.
-            // Without this, multiple threads would concurrently allocate from the same
-            // non-thread-safe BufferPool, causing data races and pool corruption.
             if self.base.freshness_checker.is_some() && original_pair_cache_mapping_count > 0 {
                 let pool = unsafe { &mut *self.base.pool };
-                let dispatcher_ptr = unsafe {
-                    std::mem::transmute::<*const dyn IThreadDispatcher, *mut dyn IThreadDispatcher>(
-                        dispatcher as *const dyn IThreadDispatcher,
-                    )
-                };
-                if let Some(ref mut checker) = self.base.freshness_checker {
-                    checker.cached_dispatcher = Some(dispatcher_ptr);
-                }
                 if thread_count > 1 {
                     const JOBS_PER_THREAD: i32 = 2;
                     let mapping_count = original_pair_cache_mapping_count;
@@ -2282,11 +2268,6 @@ impl<TCallbacks: INarrowPhaseCallbacks> NarrowPhaseGeneric<TCallbacks> {
                     self_ptr,
                     None,
                 );
-            }
-
-            // Clear cached_dispatcher after Phase 3 dispatch (matches C#).
-            if let Some(ref mut checker) = self.base.freshness_checker {
-                checker.cached_dispatcher = None;
             }
 
             // Cleanup
