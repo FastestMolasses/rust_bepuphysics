@@ -218,8 +218,8 @@ impl BoundingBox {
             let b_max = vld1q_f32(b_ptr.add(4));
 
             // Compute min and max
-            let min = vminq_f32(a_min, b_min);
-            let max = vmaxq_f32(a_max, b_max);
+            let min = crate::utilities::vector::neon_min(a_min, b_min);
+            let max = crate::utilities::vector::neon_max(a_max, b_max);
 
             // Load current result values to preserve w component
             let current_min = vld1q_f32(result_ptr);
@@ -324,8 +324,8 @@ impl BoundingBox {
             let b_min = vld1q_f32(b_ptr);
             let b_max = vld1q_f32(b_ptr.add(4));
 
-            let min = vminq_f32(a_min, b_min);
-            let max = vmaxq_f32(a_max, b_max);
+            let min = crate::utilities::vector::neon_min(a_min, b_min);
+            let max = crate::utilities::vector::neon_max(a_max, b_max);
 
             vst1q_f32(result_ptr, min);
             vst1q_f32(result_ptr.add(4), max);

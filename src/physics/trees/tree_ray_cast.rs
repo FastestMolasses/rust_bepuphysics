@@ -49,14 +49,17 @@ impl Tree {
         #[cfg(target_arch = "aarch64")]
         {
             use std::arch::aarch64::*;
-            let earliest_exit_v = vminq_f32(
-                vminq_f32(vdupq_n_f32((*ray).maximum_t), vdupq_n_f32(t_exit.x)),
-                vminq_f32(vdupq_n_f32(t_exit.y), vdupq_n_f32(t_exit.z)),
+            let earliest_exit_v = crate::utilities::vector::neon_min(
+                crate::utilities::vector::neon_min(
+                    vdupq_n_f32((*ray).maximum_t),
+                    vdupq_n_f32(t_exit.x),
+                ),
+                crate::utilities::vector::neon_min(vdupq_n_f32(t_exit.y), vdupq_n_f32(t_exit.z)),
             );
             let earliest_exit = vgetq_lane_f32(earliest_exit_v, 0);
-            let t_v = vmaxq_f32(
-                vmaxq_f32(vdupq_n_f32(t_entry.x), vdupq_n_f32(0.0)),
-                vmaxq_f32(vdupq_n_f32(t_entry.y), vdupq_n_f32(t_entry.z)),
+            let t_v = crate::utilities::vector::neon_max(
+                crate::utilities::vector::neon_max(vdupq_n_f32(t_entry.x), vdupq_n_f32(0.0)),
+                crate::utilities::vector::neon_max(vdupq_n_f32(t_entry.y), vdupq_n_f32(t_entry.z)),
             );
             *t = vgetq_lane_f32(t_v, 0);
             *t <= earliest_exit
@@ -187,7 +190,8 @@ impl Tree {
                 leaf_tester.test_leaf(0, ray_data, &mut (*tree_ray).maximum_t, pool);
             }
         } else {
-            let mut stack_memory = std::mem::MaybeUninit::<[i32; TRAVERSAL_STACK_CAPACITY]>::uninit();
+            let mut stack_memory =
+                std::mem::MaybeUninit::<[i32; TRAVERSAL_STACK_CAPACITY]>::uninit();
             let stack = Buffer::new(
                 stack_memory.as_mut_ptr() as *mut i32,
                 TRAVERSAL_STACK_CAPACITY as i32,

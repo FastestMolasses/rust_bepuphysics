@@ -213,6 +213,26 @@ impl HwMinMax for Simd<f32, 2> {
     }
 }
 
+/// `vminq_f32` that Miri can run.
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[inline(always)]
+pub(crate) fn neon_min(
+    a: std::arch::aarch64::float32x4_t,
+    b: std::arch::aarch64::float32x4_t,
+) -> std::arch::aarch64::float32x4_t {
+    Simd::<f32, 4>::from(a).hw_min(b.into()).into()
+}
+
+/// `vmaxq_f32` that Miri can run.
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[inline(always)]
+pub(crate) fn neon_max(
+    a: std::arch::aarch64::float32x4_t,
+    b: std::arch::aarch64::float32x4_t,
+) -> std::arch::aarch64::float32x4_t {
+    Simd::<f32, 4>::from(a).hw_max(b.into()).into()
+}
+
 // NEON propagates NaNs and orders -0 below +0, unlike the SSE fallback.
 #[cfg(all(any(miri, test), target_arch = "aarch64", target_feature = "neon"))]
 fn neon_extreme<const MIN: bool>(a: Simd<f32, 4>, b: Simd<f32, 4>) -> Simd<f32, 4> {
