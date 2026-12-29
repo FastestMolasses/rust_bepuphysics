@@ -278,22 +278,22 @@ impl Simulation {
         // Register default constraint types.
         DefaultTypes::register_defaults(&mut *solver, &mut (*narrow_phase).base);
 
-        // Initialize the freshness checker now that the struct is at its final heap location.
+        // Enable freshness checks.
         (*narrow_phase).init_freshness_checker();
 
         // Wire awakener into narrow phase so sleeping bodies can be woken during collision detection.
         (*narrow_phase).base.awakener = awakener;
 
         // Wire pair cache into sleeper, awakener, solver.
-        let pair_cache_ptr = &mut (*narrow_phase).base.pair_cache
-            as *mut crate::physics::collision_detection::pair_cache::PairCache;
+        // Project directly from the owning raw pointer. A temporary mutable
+        // reference loses its permissions when the narrow phase updates the cache.
+        let pair_cache_ptr = &raw mut (*narrow_phase).base.pair_cache;
         (*sleeper).pair_cache = pair_cache_ptr;
         (*awakener).pair_cache = pair_cache_ptr;
         (*solver).pair_cache = pair_cache_ptr;
 
         // Wire constraint_remover into sleeper (the NarrowPhase owns the ConstraintRemover so we use its address).
-        (*sleeper).constraint_remover =
-            &mut (*narrow_phase).base.constraint_remover as *mut RealConstraintRemover;
+        (*sleeper).constraint_remover = &raw mut (*narrow_phase).base.constraint_remover;
 
         // Create broad phase overlap finder.
         let overlap_finder = parts.own(Box::new(RealOverlapFinder::new(
@@ -316,8 +316,7 @@ impl Simulation {
             broad_phase_overlap_finder: overlap_finder as *mut CollidableOverlapFinder,
             narrow_phase: narrow_phase as *mut NarrowPhase,
             profiler: SimulationProfiler::new(16),
-            constraint_remover: &mut (*narrow_phase).base.constraint_remover
-                as *mut RealConstraintRemover
+            constraint_remover: (&raw mut (*narrow_phase).base.constraint_remover)
                 as *mut ConstraintRemover,
             buffer_pool,
             timestepper,
