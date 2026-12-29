@@ -1704,7 +1704,8 @@ impl<TCallbacks: INarrowPhaseCallbacks> NarrowPhaseGeneric<TCallbacks> {
                     let mut hit_location = Vec3::ZERO;
                     let mut hit_normal = Vec3::ZERO;
 
-                    let worker_pool = self.overlap_workers[worker_index as usize].batcher.pool;
+                    // SAFETY: Each worker owns its batcher. Indexing the list would borrow all of them.
+                    let worker_pool = unsafe { self.worker_batcher(worker_index) }.pool;
                     let hit = unsafe {
                         sweep_task.sweep_filtered(
                             shape_data_a,
@@ -1986,46 +1987,45 @@ impl<TCallbacks: INarrowPhaseCallbacks> NarrowPhaseGeneric<TCallbacks> {
     // ========================================================================
 
     /// Preflush for single-threaded execution.
-    pub(crate) fn preflush_single_threaded(
-        &mut self,
+    ///
+    /// # Safety
+    /// `this` is the pointer that [`Self::preflush`] lent to the awakener, or one that may be used beside
+    /// it. No other thread uses the narrow phase.
+    unsafe fn preflush_single_threaded(
+        this: *mut Self,
         phase_one_job_count: i32,
         phase_two_job_count: i32,
     ) {
         // Single threaded: awakenings, constraint flush, freshness check.
-        let original_mapping_count = self.base.pair_cache.mapping.count;
+        let base = &raw mut (*this).base;
+        let original_mapping_count = (*base).pair_cache.mapping.count;
 
-        // Execute awakener phase one + phase two jobs.
-        if !self.base.awakener.is_null() {
-            unsafe {
-                for i in 0..phase_one_job_count {
-                    (*self.base.awakener).execute_phase_one_job(i);
-                }
-                for i in 0..phase_two_job_count {
-                    (*self.base.awakener).execute_phase_two_job(i);
-                }
+        // Execute awakener phase one + phase two jobs. They write the pair cache through their own pointer,
+        // so nothing here may be borrowed yet.
+        let awakener = (*base).awakener;
+        if !awakener.is_null() {
+            for i in 0..phase_one_job_count {
+                (*awakener).execute_phase_one_job(i);
+            }
+            for i in 0..phase_two_job_count {
+                (*awakener).execute_phase_two_job(i);
             }
         }
 
         // Flush pending constraints sequentially.
-        let solver = unsafe { &mut *self.base.solver };
-        // Use raw pointer to avoid borrow conflict between self.base and self.overlap_workers.
-        let base_ptr = &self.base as *const NarrowPhase;
-        let pair_cache = &mut self.base.pair_cache;
-        self.overlap_workers[0]
+        (&mut (*this).overlap_workers)[0]
             .pending_constraints
-            .flush_sequentially(unsafe { &*base_ptr }, solver, pair_cache);
+            .flush_sequentially(&*base, &mut *(*base).solver, &mut (*base).pair_cache);
 
         // Check freshness.
-        if let Some(ref mut checker) = self.base.freshness_checker {
-            unsafe {
-                checker.check_freshness_in_region(
-                    &raw mut self.base.pair_cache,
-                    &raw mut self.base.constraint_remover,
-                    0,
-                    0,
-                    original_mapping_count,
-                );
-            }
+        if let Some(ref mut checker) = (*base).freshness_checker {
+            checker.check_freshness_in_region(
+                &raw mut (*base).pair_cache,
+                &raw mut (*base).constraint_remover,
+                0,
+                0,
+                original_mapping_count,
+            );
         }
     }
 
@@ -2057,6 +2057,18 @@ impl<TCallbacks: INarrowPhaseCallbacks> NarrowPhaseGeneric<TCallbacks> {
                 .ensure_constraint_to_pair_mapping_capacity(solver, target_capacity);
             solver.ensure_solver_capacities(1, target_capacity);
         }
+
+        // The awakener's own pointer to the pair cache goes around `self`, which owns the cache until this
+        // returns. Lend it ours, and give the lasting one back at the end.
+        let awakener = self.base.awakener;
+        let lasting_pair_cache = if awakener.is_null() {
+            std::ptr::null_mut()
+        } else {
+            // SAFETY: The simulation keeps the awakener alive, and no job runs yet.
+            unsafe {
+                std::mem::replace(&mut (*awakener).pair_cache, &raw mut self.base.pair_cache)
+            }
+        };
 
         // Accumulate unique awakening indices and prepare awakener jobs.
         let mut sets_to_awaken;
@@ -2339,10 +2351,15 @@ impl<TCallbacks: INarrowPhaseCallbacks> NarrowPhaseGeneric<TCallbacks> {
             let pool = unsafe { &mut *self.base.pool };
             self.preflush_jobs.dispose(pool);
         } else {
-            self.preflush_single_threaded(
-                awakener_phase_one_job_count,
-                awakener_phase_two_job_count,
-            );
+            // SAFETY: This thread owns the narrow phase. `&raw mut` makes no new borrow, so the awakener's
+            // pointer stays valid.
+            unsafe {
+                Self::preflush_single_threaded(
+                    &raw mut *self,
+                    awakener_phase_one_job_count,
+                    awakener_phase_two_job_count,
+                );
+            }
         }
 
         // Dispose pending constraint caches.
@@ -2360,6 +2377,10 @@ impl<TCallbacks: INarrowPhaseCallbacks> NarrowPhaseGeneric<TCallbacks> {
         } else if sets_to_awaken.span.allocated() {
             let pool = unsafe { &mut *self.base.pool };
             sets_to_awaken.dispose(pool);
+        }
+        if !awakener.is_null() {
+            // SAFETY: As above. All jobs have joined.
+            unsafe { (*awakener).pair_cache = lasting_pair_cache };
         }
     }
 }

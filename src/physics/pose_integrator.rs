@@ -335,7 +335,7 @@ impl<TCallbacks: IPoseIntegratorCallbacks> PoseIntegrator<TCallbacks> {
                     body_index,
                     &body_pose,
                     &body_velocity,
-                    collidables.get(body_index),
+                    collidables.get(body_index).shape,
                 );
             }
         }

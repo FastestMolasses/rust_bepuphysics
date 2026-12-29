@@ -1202,13 +1202,14 @@ impl Solver {
             }
         }
 
-        let constraints = &bodies.active_set().constraints.get(body_index);
+        let count = bodies.active_set().constraints.get(body_index).count;
         let mut present_in_fallback = false;
 
         // Note reverse iteration: if the solver removes a constraint for being between two kinematics,
         // we don't want to break enumeration.
-        for i in (0..constraints.count).rev() {
-            let constraint = *constraints.get(i);
+        for i in (0..count).rev() {
+            // Looked up each time, because a removal shortens the list and may move it.
+            let constraint = *(*(*self_ptr).bodies).active_set().constraints.get(body_index).get(i);
             let constraint_handle = constraint.connecting_constraint_handle;
             let mut enumerator = DynamicToKinematicEnumerator { dynamic_count: 0 };
             (*self_ptr).enumerate_connected_dynamic_bodies(constraint_handle, &mut enumerator);

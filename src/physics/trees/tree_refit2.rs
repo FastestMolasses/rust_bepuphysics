@@ -197,11 +197,12 @@ impl Tree {
         dispatcher: &dyn IThreadDispatcher,
     ) {
         debug_assert!(self.leaf_count >= 2);
-        let node = &mut *(self.nodes.as_ptr() as *mut Node).add(child_in_parent.index as usize);
+        // The task for child B may run on another worker, so never borrow the whole node.
+        let node = (self.nodes.as_ptr() as *mut Node).add(child_in_parent.index as usize);
         let leaf_count_per_task = (*context).leaf_count_per_task;
         debug_assert!(leaf_count_per_task > 1);
 
-        if node.a.leaf_count >= leaf_count_per_task && node.b.leaf_count >= leaf_count_per_task {
+        if (*node).a.leaf_count >= leaf_count_per_task && (*node).b.leaf_count >= leaf_count_per_task {
             // Both children are big enough to warrant a task. Spawn one for B and recurse on A.
             let task = Task::with_context(
                 Self::refit2_task,
@@ -215,30 +216,30 @@ impl Tree {
                 0,
                 Task::default(),
             );
-            debug_assert!(node.a.index >= 0);
-            self.refit2_with_task_spawning(&mut node.a, context, worker_index, dispatcher);
+            debug_assert!((*node).a.index >= 0);
+            self.refit2_with_task_spawning(&mut (*node).a, context, worker_index, dispatcher);
             (*(*context).task_stack).wait_for_completion_unfiltered(
                 continuation,
                 worker_index,
                 dispatcher,
             );
         } else {
-            if node.a.index >= 0 {
-                if node.a.leaf_count >= leaf_count_per_task {
-                    self.refit2_with_task_spawning(&mut node.a, context, worker_index, dispatcher);
+            if (*node).a.index >= 0 {
+                if (*node).a.leaf_count >= leaf_count_per_task {
+                    self.refit2_with_task_spawning(&mut (*node).a, context, worker_index, dispatcher);
                 } else {
-                    self.refit2_recursive(&mut node.a);
+                    self.refit2_recursive(&mut (*node).a);
                 }
             }
-            if node.b.index >= 0 {
-                if node.b.leaf_count >= leaf_count_per_task {
-                    self.refit2_with_task_spawning(&mut node.b, context, worker_index, dispatcher);
+            if (*node).b.index >= 0 {
+                if (*node).b.leaf_count >= leaf_count_per_task {
+                    self.refit2_with_task_spawning(&mut (*node).b, context, worker_index, dispatcher);
                 } else {
-                    self.refit2_recursive(&mut node.b);
+                    self.refit2_recursive(&mut (*node).b);
                 }
             }
         }
-        merge_children_into(child_in_parent, &node.a, &node.b);
+        merge_children_into(child_in_parent, &(*node).a, &(*node).b);
     }
 
     unsafe fn refit2_task(
@@ -248,11 +249,11 @@ impl Tree {
         dispatcher: &dyn IThreadDispatcher,
     ) {
         let context = untyped_context as *mut RefitContext;
-        let node =
-            &mut *((*context).tree.nodes.as_ptr() as *mut Node).add(parent_node_index as usize);
+        // Another worker writes child A of this node at the same time, so borrow only child B.
+        let node = ((*context).tree.nodes.as_ptr() as *mut Node).add(parent_node_index as usize);
         (*context)
             .tree
-            .refit2_with_task_spawning(&mut node.b, context, worker_index, dispatcher);
+            .refit2_with_task_spawning(&mut (*node).b, context, worker_index, dispatcher);
     }
 
     unsafe fn refit2_root_entry_task(
@@ -506,13 +507,14 @@ impl Tree {
         let source_parent_index = (parent_node_indices >> 32) as i32;
         let target_parent_index = parent_node_indices as i32;
         let source_parent_node = (*context).source_nodes.get(source_parent_index);
+        // Another worker writes child A of this node at the same time, so borrow only child B.
         let target_parent_node =
-            &mut *((*context).tree.nodes.as_ptr() as *mut Node).add(target_parent_index as usize);
+            ((*context).tree.nodes.as_ptr() as *mut Node).add(target_parent_index as usize);
         Self::refit2_with_cache_opt_and_task_spawning(
             source_parent_node.b.index,
             target_parent_index,
             1,
-            &mut target_parent_node.b,
+            &mut (*target_parent_node).b,
             context,
             worker_index,
             dispatcher,

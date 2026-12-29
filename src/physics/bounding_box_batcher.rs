@@ -3,7 +3,6 @@
 use crate::physics::bodies::Bodies;
 use crate::physics::body_properties::{BodyVelocity, MotionState, RigidPose};
 use crate::physics::bounding_box_helpers::BoundingBoxHelpers;
-use crate::physics::collidables::collidable::Collidable;
 use crate::physics::collidables::shape::{
     initialize_internal_allocation, ICompoundShape, IConvexShape, IDisposableShape,
     INonConvexBounds, IShapeWide, WideAllocationScratch,
@@ -507,17 +506,20 @@ impl BoundingBoxBatcher {
     }
 
     /// Adds a body to be processed for bounding box computation.
+    ///
+    /// Takes the shape and not the collidable, because a full batch is computed right here and writes the
+    /// collidables of its bodies, this one included.
     #[inline(always)]
     pub fn add(
         &mut self,
         body_index: i32,
         pose: &RigidPose,
         velocity: &BodyVelocity,
-        collidable: &Collidable,
+        shape: TypedIndex,
     ) {
-        if collidable.shape.exists() {
+        if shape.exists() {
             self.add_internal(
-                collidable.shape,
+                shape,
                 *pose,
                 *velocity,
                 BoundsContinuation::create_continuation(body_index),
