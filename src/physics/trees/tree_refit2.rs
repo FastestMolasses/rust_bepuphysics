@@ -12,7 +12,8 @@ use std::ffi::c_void;
 use std::mem::MaybeUninit;
 
 /// Merges `a` and `b` into `dst`; `dst`'s non-bounds lanes are preserved by the merge itself, so
-/// it can be targeted directly rather than through a temporary.
+/// it can be targeted directly rather than through a temporary. The merge reads those lanes as
+/// part of whole vectors, so `dst` must be initialized: callers copy the source child first.
 #[inline(always)]
 unsafe fn merge_children_into(dst: &mut NodeChild, a: &NodeChild, b: &NodeChild) {
     BoundingBox::create_merged_unsafe_with_preservation(
@@ -94,8 +95,10 @@ impl Tree {
             let target_index_b = target_node_index + source_a.leaf_count;
 
             if source_a.index >= 0 {
-                target_node.a.index = target_index_a;
-                target_node.a.leaf_count = source_a.leaf_count;
+                target_node.a = NodeChild {
+                    index: target_index_a,
+                    ..*source_a
+                };
                 Self::refit2_with_cache_optimization_recursive(
                     source_a.index,
                     target_node_index,
@@ -112,8 +115,10 @@ impl Tree {
             }
 
             if source_b.index >= 0 {
-                target_node.b.index = target_index_b;
-                target_node.b.leaf_count = source_b.leaf_count;
+                target_node.b = NodeChild {
+                    index: target_index_b,
+                    ..*source_b
+                };
                 Self::refit2_with_cache_optimization_recursive(
                     source_b.index,
                     target_node_index,
@@ -144,7 +149,10 @@ impl Tree {
         if self.leaf_count <= 2 {
             return;
         }
-        let mut stub = NodeChild { index: 0, ..Default::default() };
+        let mut stub = NodeChild {
+            index: 0,
+            ..Default::default()
+        };
         // We need to pass self mutably but also read from source_nodes.
         // Use a raw pointer to work around the borrow checker here.
         let source_nodes_copy = *source_nodes;
@@ -254,7 +262,10 @@ impl Tree {
         dispatcher: &dyn IThreadDispatcher,
     ) {
         let context = untyped_context as *mut RefitContext;
-        let mut stub = NodeChild { index: 0, ..Default::default() };
+        let mut stub = NodeChild {
+            index: 0,
+            ..Default::default()
+        };
         (*context)
             .tree
             .refit2_with_task_spawning(&mut stub, context, worker_index, dispatcher);
@@ -303,7 +314,10 @@ impl Tree {
                 dispatcher.thread_count().min(target_task_count),
             );
         } else {
-            let mut stub = NodeChild { index: 0, ..Default::default() };
+            let mut stub = NodeChild {
+                index: 0,
+                ..Default::default()
+            };
             self.refit2_with_task_spawning(&mut stub, &mut refit_context, worker_index, dispatcher);
         }
     }
@@ -366,10 +380,14 @@ impl Tree {
             && source_b.leaf_count >= ctx.leaf_count_per_task
         {
             // Both children big enough — spawn task for B, recurse on A.
-            target_node.a.index = target_index_a;
-            target_node.a.leaf_count = source_a.leaf_count;
-            target_node.b.index = target_index_b;
-            target_node.b.leaf_count = source_b.leaf_count;
+            target_node.a = NodeChild {
+                index: target_index_a,
+                ..source_a
+            };
+            target_node.b = NodeChild {
+                index: target_index_b,
+                ..source_b
+            };
             // Encode both target and source parent indices into the task id.
             let task_id = (child_in_parent.index as i64) | ((source_node_index as i64) << 32);
             let task = Task::with_context(
@@ -401,8 +419,10 @@ impl Tree {
             );
         } else {
             if source_a.index >= 0 {
-                target_node.a.index = target_index_a;
-                target_node.a.leaf_count = source_a.leaf_count;
+                target_node.a = NodeChild {
+                    index: target_index_a,
+                    ..source_a
+                };
                 if source_a.leaf_count >= ctx.leaf_count_per_task {
                     Self::refit2_with_cache_opt_and_task_spawning(
                         source_a.index,
@@ -435,8 +455,10 @@ impl Tree {
             if source_b.index >= 0 {
                 let target_node =
                     &mut *(ctx.tree.nodes.as_ptr() as *mut Node).add(target_node_index as usize);
-                target_node.b.index = target_index_b;
-                target_node.b.leaf_count = source_b.leaf_count;
+                target_node.b = NodeChild {
+                    index: target_index_b,
+                    ..source_b
+                };
                 if source_b.leaf_count >= ctx.leaf_count_per_task {
                     Self::refit2_with_cache_opt_and_task_spawning(
                         source_b.index,
@@ -504,7 +526,10 @@ impl Tree {
         dispatcher: &dyn IThreadDispatcher,
     ) {
         let context = untyped_context as *mut RefitWithCacheOptimizationContext;
-        let mut stub = NodeChild { index: 0, ..Default::default() };
+        let mut stub = NodeChild {
+            index: 0,
+            ..Default::default()
+        };
         Self::refit2_with_cache_opt_and_task_spawning(
             0,
             -1,
@@ -561,7 +586,10 @@ impl Tree {
                 dispatcher.thread_count().min(target_task_count),
             );
         } else {
-            let mut stub = NodeChild { index: 0, ..Default::default() };
+            let mut stub = NodeChild {
+                index: 0,
+                ..Default::default()
+            };
             Self::refit2_with_cache_opt_and_task_spawning(
                 0,
                 -1,
