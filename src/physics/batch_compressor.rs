@@ -248,12 +248,14 @@ impl BatchCompressor {
             .batches
             .get_mut(location.batch_index);
         let type_batch_index = *batch.type_index_to_type_batch_index.get(location.type_id);
-        let type_batch = batch.type_batches.get_mut(type_batch_index);
+        // Transfer reads the source buffers, then removes via the solver.
+        // Do not hold an exclusive borrow of the live descriptor across removal.
+        let mut source = *batch.type_batches.get(type_batch_index);
         let type_proc = (&(*solver_ptr).type_processors)[location.type_id as usize]
             .as_ref()
             .unwrap();
         type_proc.inner().transfer_constraint_auto_collect(
-            type_batch,
+            &mut source,
             source_batch_index,
             location.index_in_type_batch,
             solver_ptr,
