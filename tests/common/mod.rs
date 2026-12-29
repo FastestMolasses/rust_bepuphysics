@@ -223,9 +223,10 @@ impl TestSim {
 
     /// Disposes the simulation and fails if it did not give all its memory back.
     pub fn dispose_and_check_pool(mut self) {
+        // SAFETY: Consuming the test fixture excludes further simulation use.
         unsafe { self.simulation.dispose() };
+        // SAFETY: with_config transferred this box once and disposal released all users.
         let mut pool = unsafe { Box::from_raw(self.pool) };
-        #[cfg(debug_assertions)] // The pool tracks its allocations only in debug builds.
         pool.assert_empty();
         pool.clear();
     }

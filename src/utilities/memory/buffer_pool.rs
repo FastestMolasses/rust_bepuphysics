@@ -427,10 +427,16 @@ impl BufferPool {
         (rounded / size_of::<T>() as u32) as i32
     }
 
-    /// Issues debug assertions that all pools are empty.
-    #[cfg(debug_assertions)]
+    /// Checks that every issued slot has been returned. Debug builds also
+    /// track each slot individually to detect duplicate returns.
     pub fn assert_empty(&self) {
         for (i, pool) in self.pools.iter().enumerate() {
+            assert_eq!(
+                pool.slots.available_id_count(),
+                pool.slots.highest_possibly_claimed_id() + 1,
+                "Power pool {i} still has outstanding allocations"
+            );
+            #[cfg(debug_assertions)]
             if !pool.outstanding_ids.is_empty() {
                 eprintln!("Power pool {} contains allocations.", i);
                 debug_assert!(pool.outstanding_ids.is_empty());
