@@ -59,9 +59,8 @@ fn box_expansion_uses_the_thinnest_side() {
 }
 
 /// With one ordinary batch, most contacts of a chain land in the fallback batch, whose bundles
-/// have holes in the middle and move when bodies leave. Under Miri this needs
-/// `--features glam/core-simd` and `-Zmiri-disable-stacked-borrows`: removing a body with contacts
-/// still breaks the aliasing rules, because `Bodies` and `Solver` point at each other.
+/// have holes in the middle and move when bodies leave. This exercises both paths through
+/// constraint removal under Tree Borrows.
 #[test]
 fn fallback_batch() {
     let mut solve = SolveDescription::with_defaults(2, 1);

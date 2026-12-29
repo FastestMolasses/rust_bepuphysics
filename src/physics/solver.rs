@@ -900,6 +900,16 @@ impl Solver {
         type_id: i32,
         index_in_type_batch: i32,
     ) {
+        self.remove_from_batch_with_bodies(&*self.bodies, batch_index, type_id, index_in_type_batch);
+    }
+
+    unsafe fn remove_from_batch_with_bodies(
+        &mut self,
+        bodies: &Bodies,
+        batch_index: i32,
+        type_id: i32,
+        index_in_type_batch: i32,
+    ) {
         let self_ptr = self as *mut Self;
         let pool = &mut *(*self_ptr).pool;
         let set = (*self_ptr).sets.get_mut(0);
@@ -908,6 +918,7 @@ impl Solver {
         if batch_index == (*self_ptr).fallback_batch_threshold {
             set.sequential_fallback.remove(
                 self_ptr as *const Solver,
+                bodies,
                 pool,
                 batch,
                 (*self_ptr).batch_referenced_handles.get_mut(batch_index),
@@ -916,7 +927,7 @@ impl Solver {
             );
         } else {
             // Remove body handles from the batch referenced handles for this constraint.
-            (*self_ptr).remove_body_handles_from_batch(batch_index, type_id, index_in_type_batch);
+            self.remove_body_handles_from_batch(bodies, batch_index, type_id, index_in_type_batch);
         }
 
         let type_processors = &(*self_ptr).type_processors;
@@ -937,6 +948,7 @@ impl Solver {
     /// Removes body handle references from the batch referenced handles for a constraint being removed.
     unsafe fn remove_body_handles_from_batch(
         &mut self,
+        bodies: &Bodies,
         batch_index: i32,
         type_id: i32,
         index_in_type_batch: i32,
@@ -948,7 +960,6 @@ impl Solver {
             .as_ref()
             .unwrap()
             .bodies_per_constraint;
-        let bodies = &*(*self_ptr).bodies;
         let bytes_per_bundle = bodies_per_constraint
             * std::mem::size_of::<Simd<i32, { crate::utilities::vector::optimal_lanes::<i32>() }>>()
                 as i32;
@@ -987,10 +998,16 @@ impl Solver {
                 (*self.awakener).awaken_constraint(handle);
             }
         }
+        let bodies = self.bodies;
+        self.remove_active(handle, &mut *bodies);
+    }
+
+    /// The caller owns both components and has already activated the constraint.
+    pub(crate) unsafe fn remove_active(&mut self, handle: ConstraintHandle, bodies: &mut Bodies) {
         debug_assert!(self.handle_to_constraint.get(handle.0).set_index == 0);
 
         // Remove constraint from all connected body constraints lists.
-        self.remove_constraint_references_from_bodies(handle);
+        self.remove_constraint_references_from_bodies(handle, bodies);
 
         // Re-read: awakening may have rewritten batch_index/index_in_type_batch.
         let location = *self.handle_to_constraint.get(handle.0);
@@ -999,7 +1016,8 @@ impl Solver {
             (*self.pair_cache).remove_reference_if_contact_constraint(handle, location.type_id);
         }
 
-        self.remove_from_batch(
+        self.remove_from_batch_with_bodies(
+            bodies,
             location.batch_index,
             location.type_id,
             location.index_in_type_batch,
@@ -1015,6 +1033,7 @@ impl Solver {
     unsafe fn remove_constraint_references_from_bodies(
         &mut self,
         constraint_handle: ConstraintHandle,
+        bodies: &mut Bodies,
     ) {
         let location = *self.handle_to_constraint.get(constraint_handle.0);
         let set = self.sets.get(location.set_index);
@@ -1035,7 +1054,6 @@ impl Solver {
         );
         let start_byte = bundle_index as i32 * bytes_per_bundle + inner_index as i32 * 4;
 
-        let bodies = &mut *self.bodies;
         for body_index_in_constraint in 0..bodies_per_constraint {
             let encoded = *(type_batch.body_references.as_ptr().add(
                 (start_byte

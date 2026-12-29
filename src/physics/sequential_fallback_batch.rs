@@ -125,6 +125,7 @@ impl SequentialFallbackBatch {
     pub(crate) unsafe fn remove(
         &mut self,
         solver: *const crate::physics::solver::Solver,
+        bodies: &Bodies,
         pool: &mut BufferPool,
         batch: &mut ConstraintBatch,
         fallback_batch_handles: &mut IndexSet,
@@ -169,7 +170,6 @@ impl SequentialFallbackBatch {
                     body_index,
                     &mut allocation_ids_to_free,
                 ) {
-                    let bodies = &*solver_ref.bodies;
                     let body_handle = bodies.active_set().index_to_handle.get(body_index).0;
                     fallback_batch_handles.unset(body_handle);
                 }

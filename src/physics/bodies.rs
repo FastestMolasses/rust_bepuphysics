@@ -671,8 +671,10 @@ impl Bodies {
                 .span
                 .get(i)
                 .connecting_constraint_handle;
+            // SAFETY: The active body's list contains live active constraints. Removal
+            // owns the solver and lends it this borrow instead of using its back pointer.
             unsafe {
-                (*self.solver).remove(constraint_handle);
+                (*self.solver).remove_active(constraint_handle, self);
             }
         }
         let pool_ptr = self.pool;
