@@ -163,6 +163,24 @@ pub fn internal_resize(
         (bundle_capacity * accumulated_impulse_bundle_size) as i32,
         (bundle_count * accumulated_impulse_bundle_size) as i32,
     );
+    // Adding a constraint writes one lane, but solving, scaling and moving read whole bundles.
+    // Clear the new memory once here. Scatters skip empty lanes, so their values never matter.
+    clear_new_bundles(
+        &mut type_batch.prestep_data,
+        bundle_count * prestep_bundle_size,
+    );
+    clear_new_bundles(
+        &mut type_batch.accumulated_impulses,
+        bundle_count * accumulated_impulse_bundle_size,
+    );
+}
+
+/// Zeroes everything after the first `used` bytes.
+fn clear_new_bundles(buffer: &mut Buffer<u8>, used: usize) {
+    let length = buffer.len() as usize;
+    debug_assert!(used <= length);
+    // SAFETY: the buffer owns `length` writable bytes, and `used` is within them.
+    unsafe { std::ptr::write_bytes(buffer.as_mut_ptr().add(used), 0, length - used) };
 }
 
 /// Initializes a TypeBatch with the given capacity.
