@@ -187,8 +187,23 @@ impl<T> Buffer<T> {
         target_start: i32,
         count: i32,
     ) {
+        // SAFETY: The caller lends the destination for the entire copy.
+        unsafe { self.copy_to_region(source_start, target, target_start, count) }
+    }
+
+    /// The caller owns the target range, disjoint from the source and other
+    /// workers' ranges. Both buffers must remain allocated throughout the copy.
+    #[inline(always)]
+    pub(crate) unsafe fn copy_to_region(
+        &self,
+        source_start: i32,
+        target: &Buffer<T>,
+        target_start: i32,
+        count: i32,
+    ) {
         debug_assert!(source_start >= 0 && source_start + count <= self.length);
         debug_assert!(target_start >= 0 && target_start + count <= target.length);
+        // SAFETY: The caller guarantees fixed storage and nonoverlapping ranges.
         unsafe {
             std::ptr::copy_nonoverlapping(
                 self.ptr.add(source_start as usize),

@@ -469,16 +469,22 @@ impl ConstraintRemover {
 
     /// Returns the handles associated with all removed constraints to the solver's handle pool.
     pub fn return_constraint_handles(&mut self) {
-        if let Some(ref batches) = self.batches {
+        // SAFETY: Exclusive access supplies the same ownership as a single flush job.
+        unsafe { Self::return_constraint_handles_job(self) }
+    }
+
+    pub(crate) unsafe fn return_constraint_handles_job(this: *mut Self) {
+        if let Some(ref batches) = (*this).batches {
             for i in 0..batches.batch_count {
+                // SAFETY: the unique handle return job owns the preallocated handle pool.
                 unsafe {
                     let batch_handles = &batches
                         .removals_for_type_batches
                         .get(i)
                         .constraint_handles_to_remove;
-                    let solver = &mut *self.solver;
+                    let handles = &mut (*(*this).solver).handle_pool;
                     for j in 0..batch_handles.count {
-                        solver.handle_pool.return_unsafely(batch_handles.get(j).0);
+                        handles.return_unsafely(batch_handles.get(j).0);
                     }
                 }
             }
@@ -487,15 +493,21 @@ impl ConstraintRemover {
 
     /// Removes constraints from body lists.
     pub fn remove_constraints_from_body_lists(&mut self) {
-        if let Some(ref batches) = self.batches {
+        // SAFETY: Exclusive access supplies the same ownership as a single flush job.
+        unsafe { Self::remove_constraints_from_body_lists_job(self) }
+    }
+
+    pub(crate) unsafe fn remove_constraints_from_body_lists_job(this: *mut Self) {
+        if let Some(ref batches) = (*this).batches {
             for i in 0..batches.batch_count {
+                // SAFETY: only the body list job updates bodies and the kinematic set.
                 unsafe {
                     let removals = &batches
                         .removals_for_type_batches
                         .get(i)
                         .per_body_removal_targets;
-                    let bodies = &mut *self.bodies;
-                    let solver = &mut *self.solver;
+                    let bodies = &mut *(*this).bodies;
+                    let kinematics = &mut (*(*this).solver).constrained_kinematic_handles;
                     for j in 0..removals.count {
                         let target = removals.get(j);
                         let was_last = bodies.remove_constraint_reference(
@@ -506,10 +518,7 @@ impl ConstraintRemover {
                             && (target.encoded_body_index & Bodies::KINEMATIC_MASK as i32) != 0
                         {
                             // This is a kinematic with no remaining constraints. Remove from constrained kinematic set.
-                            let _pool = &mut *self.pool;
-                            solver
-                                .constrained_kinematic_handles
-                                .fast_remove(&target.body_handle.0);
+                            kinematics.fast_remove(&target.body_handle.0);
                         }
                     }
                 }
@@ -519,37 +528,43 @@ impl ConstraintRemover {
 
     /// Removes constraints from the specified type batch.
     pub fn remove_constraints_from_type_batch(&mut self, index: i32) {
+        // SAFETY: Exclusive access supplies the same ownership as a single flush job.
+        unsafe { Self::remove_constraints_from_type_batch_job(self, index) }
+    }
+
+    pub(crate) unsafe fn remove_constraints_from_type_batch_job(this: *mut Self, index: i32) {
+        // SAFETY: each job owns one type batch and its handles, and the lock guards the empty list.
         unsafe {
-            let batches = self.batches.as_ref().unwrap();
+            let batches = (*this).batches.as_ref().unwrap();
             let batch = *batches.type_batches.get(index);
-            let solver_ptr = self.solver;
-            let constraint_batch = (*solver_ptr)
-                .active_set_mut()
-                .batches
-                .get_mut(batch.batch as i32);
-            let type_batch = constraint_batch
-                .type_batches
-                .get_mut(batch.type_batch as i32);
+            let solver_ptr = (*this).solver;
+            let active = (*solver_ptr).sets.get_ptr(0);
+            let constraint_batch = (*active).batches.get(batch.batch as i32);
+            let type_batch = &mut *constraint_batch.type_batches.span
+                .get_ptr(batch.type_batch as i32).cast_mut();
+            // The processor needs a mutable descriptor, but only rewrites locations
+            // for constraints in this job's batch. Keep the descriptor job-local.
+            let mut locations = (*solver_ptr).handle_to_constraint;
             let type_processor = (&(*solver_ptr).type_processors)[type_batch.type_id as usize]
                 .as_ref()
                 .unwrap();
             let removals = batches.removals_for_type_batches.get(index);
-            let fallback_threshold = (*solver_ptr).fallback_batch_threshold();
+            let fallback_threshold = (*solver_ptr).fallback_batch_threshold;
 
             for i in 0..removals.constraint_handles_to_remove.count {
                 let handle = *removals.constraint_handles_to_remove.get(i);
                 // Look up index dynamically since removals change indices.
-                let location = *(*solver_ptr).handle_to_constraint.get(handle.0);
+                let location = *locations.get(handle.0);
                 type_processor.inner().remove(
                     type_batch,
                     location.index_in_type_batch,
-                    &mut (*solver_ptr).handle_to_constraint,
+                    &mut locations,
                     location.batch_index == fallback_threshold,
                 );
                 if type_batch.constraint_count == 0 {
                     // This batch-typebatch needs to be removed.
-                    let _lock = self.batch_removal_locker.lock().unwrap();
-                    self.removed_type_batches.add_unsafely(batch);
+                    let _lock = (*this).batch_removal_locker.lock().unwrap();
+                    (*this).removed_type_batches.add_unsafely(batch);
                 }
             }
         }
@@ -583,25 +598,35 @@ impl ConstraintRemover {
         body_handle: BodyHandle,
         body_index: i32,
     ) {
-        let solver = &mut *self.solver;
-        let _pool = &mut *self.pool;
-        solver.try_remove_dynamic_body_from_fallback(
+        Self::remove_sleeping_body(self, body_handle, body_index);
+    }
+
+    pub(crate) unsafe fn remove_sleeping_body(this: *mut Self, body_handle: BodyHandle, body_index: i32) {
+        let solver = (*this).solver;
+        Solver::try_remove_dynamic_body_from_fallback(
+            solver,
             body_handle,
             body_index,
-            &mut self.allocation_ids_to_free,
+            &mut (*this).allocation_ids_to_free,
         );
         // Note that we don't check kinematicity here. If it's dynamic, that's fine, this won't do anything.
-        solver
+        (*solver)
             .constrained_kinematic_handles
             .fast_remove(&body_handle.0);
     }
 
     /// Removes constraints from batch referenced handles (non-fallback batches).
     pub fn remove_constraints_from_batch_referenced_handles(&mut self) {
-        if let Some(ref batches) = self.batches {
+        // SAFETY: Exclusive access supplies the same ownership as a single flush job.
+        unsafe { Self::remove_constraints_from_batch_referenced_handles_job(self) }
+    }
+
+    pub(crate) unsafe fn remove_constraints_from_batch_referenced_handles_job(this: *mut Self) {
+        if let Some(ref batches) = (*this).batches {
+            // SAFETY: the ordinary batch job owns all nonfallback handle sets.
             unsafe {
-                let solver = &mut *self.solver;
-                let fallback_threshold = solver.fallback_batch_threshold();
+                let solver = (*this).solver;
+                let fallback_threshold = (*solver).fallback_batch_threshold;
                 for i in 0..batches.batch_count {
                     let type_batch_idx = *batches.type_batches.get(i);
                     if type_batch_idx.batch as i32 == fallback_threshold {
@@ -614,10 +639,8 @@ impl ConstraintRemover {
                         .per_body_removal_targets;
                     for j in 0..removals.count {
                         let target = removals.get(j);
-                        solver
-                            .batch_referenced_handles
-                            .get_mut(target.batch_index)
-                            .unset(target.body_handle.0);
+                        let handles = (*solver).batch_referenced_handles.span.get_ptr(target.batch_index);
+                        (*handles.cast_mut()).unset(target.body_handle.0);
                     }
                 }
             }
@@ -626,11 +649,17 @@ impl ConstraintRemover {
 
     /// Removes constraints from fallback batch referenced handles.
     pub fn remove_constraints_from_fallback_batch_referenced_handles(&mut self) {
-        if let Some(ref batches) = self.batches {
+        // SAFETY: Exclusive access supplies the same ownership as a single flush job.
+        unsafe { Self::remove_constraints_from_fallback_batch_referenced_handles_job(self) }
+    }
+
+    pub(crate) unsafe fn remove_constraints_from_fallback_batch_referenced_handles_job(this: *mut Self) {
+        if let Some(ref batches) = (*this).batches {
+            // SAFETY: the fallback job owns its handle set, dictionary and allocation list.
             unsafe {
-                let solver = &mut *self.solver;
-                let fallback_threshold = solver.fallback_batch_threshold();
-                debug_assert!((*solver).active_set().batches.count > fallback_threshold);
+                let solver = (*this).solver;
+                let fallback_threshold = (*solver).fallback_batch_threshold;
+                debug_assert!((*(*solver).sets.get_ptr(0)).batches.count > fallback_threshold);
                 for i in 0..batches.batch_count {
                     let type_batch_idx = *batches.type_batches.get(i);
                     if type_batch_idx.batch as i32 != fallback_threshold {
@@ -649,18 +678,15 @@ impl ConstraintRemover {
                             continue;
                         }
                         let encoded = target.encoded_body_index & Bodies::BODY_REFERENCE_MASK;
-                        if solver
-                            .active_set_mut()
+                        if (*(*solver).sets.get_ptr(0).cast_mut())
                             .sequential_fallback
                             .remove_one_body_reference_from_dynamics_set(
                                 encoded,
-                                &mut self.allocation_ids_to_free,
+                                &mut (*this).allocation_ids_to_free,
                             )
                         {
-                            solver
-                                .batch_referenced_handles
-                                .get_mut(target.batch_index)
-                                .unset(target.body_handle.0);
+                            let handles = (*solver).batch_referenced_handles.span.get_ptr(target.batch_index);
+                            (*handles.cast_mut()).unset(target.body_handle.0);
                         }
                     }
                 }
@@ -725,10 +751,18 @@ impl ConstraintRemover {
     /// Enqueues a constraint for removal from a specific worker thread.
     #[inline(always)]
     pub fn enqueue_removal(&mut self, worker_index: i32, constraint_handle: ConstraintHandle) {
+        // SAFETY: Exclusive access supplies the same ownership as a single flush job.
+        unsafe { Self::enqueue_removal_job(self, worker_index, constraint_handle) }
+    }
+
+    pub(crate) unsafe fn enqueue_removal_job(this: *mut Self, worker_index: i32, constraint_handle: ConstraintHandle) {
+        // SAFETY: the worker owns its cache and pool until dispatch joins.
         unsafe {
-            let solver = &*self.solver;
-            let bodies = &*self.bodies;
-            self.worker_caches[worker_index as usize].enqueue_for_removal(
+            let solver = &*(*this).solver;
+            let bodies = &*(*this).bodies;
+            assert!((worker_index as usize) < (*this).worker_caches.len());
+            let cache = (*this).worker_caches.as_ptr().add(worker_index as usize);
+            (*cache.cast_mut()).enqueue_for_removal(
                 constraint_handle,
                 solver,
                 bodies,

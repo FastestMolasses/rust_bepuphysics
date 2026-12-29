@@ -22,10 +22,11 @@ struct SelfOverlapHandler<TCallbacks: INarrowPhaseCallbacks> {
 impl<TCallbacks: INarrowPhaseCallbacks> IOverlapHandler for SelfOverlapHandler<TCallbacks> {
     #[inline(always)]
     fn handle(&mut self, index_a: i32, index_b: i32) {
+        // SAFETY: Dispatch keeps the leaf buffers fixed and gives each handler its own worker.
         unsafe {
             let a = *self.leaves.get(index_a);
             let b = *self.leaves.get(index_b);
-            (*self.narrow_phase).handle_overlap(self.worker_index, a, b);
+            (*self.narrow_phase).handle_worker_overlap(self.worker_index, a, b);
         }
     }
 }
@@ -40,10 +41,11 @@ struct IntertreeOverlapHandler<TCallbacks: INarrowPhaseCallbacks> {
 impl<TCallbacks: INarrowPhaseCallbacks> IOverlapHandler for IntertreeOverlapHandler<TCallbacks> {
     #[inline(always)]
     fn handle(&mut self, index_a: i32, index_b: i32) {
+        // SAFETY: Dispatch keeps the leaf buffers fixed and gives each handler its own worker.
         unsafe {
             let a = *self.leaves_a.get(index_a);
             let b = *self.leaves_b.get(index_b);
-            (*self.narrow_phase).handle_overlap(self.worker_index, a, b);
+            (*self.narrow_phase).handle_worker_overlap(self.worker_index, a, b);
         }
     }
 }
@@ -110,8 +112,8 @@ unsafe fn drop_state_impl<TCallbacks: INarrowPhaseCallbacks>(state: *mut u8) {
 }
 
 unsafe fn flush_worker_impl<TCallbacks: INarrowPhaseCallbacks>(np: *mut u8, worker_index: i32) {
-    let np = &mut *(np as *mut NarrowPhaseGeneric<TCallbacks>);
-    np.overlap_workers[worker_index as usize].batcher.flush();
+    let np = &*(np as *const NarrowPhaseGeneric<TCallbacks>);
+    np.worker_batcher(worker_index).flush();
 }
 
 /// Worker function dispatched by the thread dispatcher.

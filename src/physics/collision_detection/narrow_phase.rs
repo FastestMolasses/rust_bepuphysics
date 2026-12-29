@@ -433,8 +433,9 @@ impl<TCallbacks: INarrowPhaseCallbacks> ICollisionCallbacks for CollisionCallbac
             // Discrete
             0 => {
                 let continuation = unsafe { *self.discrete.caches.get(continuation_index) };
-                let np = unsafe { &mut *self.narrow_phase };
-                np.update_constraints_for_pair(self.worker_index, continuation.pair, manifold);
+                // SAFETY: Dispatch holds the phase stable and assigns this worker a unique pair.
+                let np = unsafe { &*self.narrow_phase };
+                np.update_worker_pair(self.worker_index, continuation.pair, manifold);
                 self.discrete.return_index(continuation_index, pool_ref);
             }
             // Continuous
@@ -476,8 +477,9 @@ impl<TCallbacks: INarrowPhaseCallbacks> ICollisionCallbacks for CollisionCallbac
                         contact.depth -= velocity_at_contact * continuation.t;
                     }
                 }
-                let np = unsafe { &mut *self.narrow_phase };
-                np.update_constraints_for_pair(self.worker_index, continuation.pair, manifold);
+                // SAFETY: Dispatch holds the phase stable and assigns this worker a unique pair.
+                let np = unsafe { &*self.narrow_phase };
+                np.update_worker_pair(self.worker_index, continuation.pair, manifold);
                 self.continuous.return_index(continuation_index, pool_ref);
             }
             _ => {
@@ -627,8 +629,8 @@ impl PendingConstraintAddCache {
     /// Performs speculative batch search for a range of constraints of a given type.
     #[inline(always)]
     pub(crate) unsafe fn speculative_constraint_batch_search(
-        &mut self,
-        solver: &Solver,
+        &self,
+        solver: *const Solver,
         type_index: i32,
         start: i32,
         end: i32,
@@ -639,10 +641,14 @@ impl PendingConstraintAddCache {
 
         let element_size = list.element_size_in_bytes;
         let mut byte_index = start as usize * element_size as usize;
-        let speculative = self.speculative_batch_indices.get_mut(type_index);
+        // Awakening can mutate fallback tracking and the kinematic set while
+        // speculative search reads only the synchronized batch handle sets.
+        let sync_count = (*(*solver).sets.get_ptr(0)).batches.count.min((*solver).fallback_batch_threshold);
+        let handles = &(*solver).batch_referenced_handles;
+        let speculative = self.speculative_batch_indices.get(type_index);
         for i in start..end {
             let pair_ptr = list.buffer.as_ptr().add(byte_index) as *const CollidablePair;
-            *speculative.get_mut(i) = solver.find_candidate_batch(&*pair_ptr) as u16;
+            *speculative.get_ptr(i).cast_mut() = Solver::find_candidate_batch(handles, sync_count, &*pair_ptr) as u16;
             byte_index += element_size as usize;
         }
     }
@@ -968,28 +974,26 @@ impl NarrowPhase {
     }
 
     /// Executes a single flush job.
-    fn execute_flush_job(&mut self, job: &NarrowPhaseFlushJob) {
+    unsafe fn execute_flush_job(this: *mut Self, job: &NarrowPhaseFlushJob) {
+        let remover = &raw mut (*this).constraint_remover;
         match job.job_type {
             NarrowPhaseFlushJobType::RemoveConstraintsFromBodyLists => {
-                self.constraint_remover.remove_constraints_from_body_lists();
+                ConstraintRemover::remove_constraints_from_body_lists_job(remover);
             }
             NarrowPhaseFlushJobType::ReturnConstraintHandles => {
-                self.constraint_remover.return_constraint_handles();
+                ConstraintRemover::return_constraint_handles_job(remover);
             }
             NarrowPhaseFlushJobType::RemoveConstraintFromBatchReferencedHandles => {
-                self.constraint_remover
-                    .remove_constraints_from_batch_referenced_handles();
+                ConstraintRemover::remove_constraints_from_batch_referenced_handles_job(remover);
             }
             NarrowPhaseFlushJobType::RemoveConstraintsFromFallbackBatch => {
-                self.constraint_remover
-                    .remove_constraints_from_fallback_batch_referenced_handles();
+                ConstraintRemover::remove_constraints_from_fallback_batch_referenced_handles_job(remover);
             }
             NarrowPhaseFlushJobType::RemoveConstraintFromTypeBatch => {
-                self.constraint_remover
-                    .remove_constraints_from_type_batch(job.index);
+                ConstraintRemover::remove_constraints_from_type_batch_job(remover, job.index);
             }
             NarrowPhaseFlushJobType::FlushPairCacheChanges => {
-                self.pair_cache.flush_mapping_changes();
+                (*this).pair_cache.flush_mapping_changes();
             }
         }
     }
@@ -1071,7 +1075,8 @@ impl NarrowPhase {
             // Single-threaded: execute all jobs sequentially.
             for i in 0..self.flush_jobs.count {
                 let job = *self.flush_jobs.get(i);
-                self.execute_flush_job(&job);
+                // SAFETY: No other jobs run during sequential flush.
+                unsafe { Self::execute_flush_job(self, &job) };
             }
         }
 
@@ -1093,17 +1098,19 @@ impl NarrowPhase {
     /// Passed as a function pointer to `dispatch_workers`.
     fn flush_worker_loop_fn(worker_index: i32, dispatcher: &dyn IThreadDispatcher) {
         let _ = worker_index;
+        // SAFETY: Dispatch holds the job list stable. Each atomic claim grants
+        // one job its own solver fields or type batch, or the pair cache.
         unsafe {
-            let narrow_phase = &mut *(dispatcher.unmanaged_context() as *mut NarrowPhase);
+            let narrow_phase = dispatcher.unmanaged_context().cast::<NarrowPhase>();
             loop {
-                let job_index = AtomicI32::from_ptr(narrow_phase.flush_job_index.get())
+                let job_index = AtomicI32::from_ptr((*narrow_phase).flush_job_index.get())
                     .fetch_add(1, Ordering::AcqRel)
                     + 1;
-                if job_index >= narrow_phase.flush_jobs.count {
+                if job_index >= (*narrow_phase).flush_jobs.count {
                     break;
                 }
-                let job = *narrow_phase.flush_jobs.get(job_index);
-                narrow_phase.execute_flush_job(&job);
+                let job = *(*narrow_phase).flush_jobs.get(job_index);
+                Self::execute_flush_job(narrow_phase, &job);
             }
         }
     }
@@ -1363,6 +1370,16 @@ impl<TCallbacks: INarrowPhaseCallbacks> NarrowPhaseGeneric<TCallbacks> {
         pair: CollidablePair,
         manifold: &mut TManifold,
     ) {
+        self.update_worker_pair(worker_index, pair, manifold);
+    }
+
+    #[inline(always)]
+    pub(crate) fn update_worker_pair<TManifold: IContactManifold>(
+        &self,
+        worker_index: i32,
+        pair: CollidablePair,
+        manifold: &mut TManifold,
+    ) {
         let a_mobility = pair.a.mobility();
         let b_mobility = pair.b.mobility();
         debug_assert!(
@@ -1413,7 +1430,7 @@ impl<TCallbacks: INarrowPhaseCallbacks> NarrowPhaseGeneric<TCallbacks> {
 
     /// Internal: dispatches to the ContactConstraintAccessor to build and submit the constraint.
     fn update_constraint_for_manifold<TManifold: IContactManifold, TBodyHandles: Copy>(
-        &mut self,
+        &self,
         worker_index: i32,
         pair: &CollidablePair,
         manifold: &mut TManifold,
@@ -1432,9 +1449,10 @@ impl<TCallbacks: INarrowPhaseCallbacks> NarrowPhaseGeneric<TCallbacks> {
             .map(|a| a.as_ref() as *const dyn ContactConstraintAccessor);
 
         let accessor = accessor_ptr.expect("contact constraint accessor must be registered");
+        // SAFETY: The registered accessor matches the manifold and only writes this pair's lane.
         unsafe {
             (*accessor).update_constraint_for_manifold_raw(
-                self as *mut _ as *mut u8,
+                self as *const _ as *mut u8,
                 manifold_type_as_constraint_type,
                 worker_index,
                 pair,
@@ -1452,7 +1470,17 @@ impl<TCallbacks: INarrowPhaseCallbacks> NarrowPhaseGeneric<TCallbacks> {
 
     /// Processes a broad phase overlap between two collidables.
     pub fn handle_overlap(
-        &mut self,
+        &self,
+        worker_index: i32,
+        a: CollidableReference,
+        b: CollidableReference,
+    ) {
+        self.handle_worker_overlap(worker_index, a, b);
+    }
+
+    #[inline(always)]
+    pub(crate) fn handle_worker_overlap(
+        &self,
         worker_index: i32,
         a: CollidableReference,
         b: CollidableReference,
@@ -1541,10 +1569,18 @@ impl<TCallbacks: INarrowPhaseCallbacks> NarrowPhaseGeneric<TCallbacks> {
         }
     }
 
+    /// The dispatcher guarantees the worker index is exclusive until join.
+    #[inline(always)]
+    pub(crate) unsafe fn worker_batcher(&self, index: i32) -> &mut CollisionBatcher<CollisionCallbacks<TCallbacks>> {
+        assert!((index as usize) < self.overlap_workers.len());
+        let worker = self.overlap_workers.as_ptr().add(index as usize).cast_mut();
+        &mut (*worker).batcher
+    }
+
     /// Creates batch entries for a pair given all their properties.
     #[inline(always)]
     fn add_batch_entries(
-        &mut self,
+        &self,
         worker_index: i32,
         pair: &CollidablePair,
         continuity_a: &ContinuousDetection,
@@ -1656,7 +1692,7 @@ impl<TCallbacks: INarrowPhaseCallbacks> NarrowPhaseGeneric<TCallbacks> {
 
                     // Create filter that delegates to the narrow phase callbacks.
                     let filter = CCDSweepFilter {
-                        narrow_phase: self as *mut _,
+                        narrow_phase: self as *const Self as *mut Self,
                         pair: *pair,
                         worker_index,
                     };
@@ -1696,8 +1732,9 @@ impl<TCallbacks: INarrowPhaseCallbacks> NarrowPhaseGeneric<TCallbacks> {
                     if hit {
                         // Create the pair at the time of intersection (t1).
                         // The continuation handler will rewind depths to create speculative contacts.
-                        let worker = &mut self.overlap_workers[worker_index as usize];
-                        continuation_index = worker.batcher.callbacks.add_continuous(
+                        // SAFETY: Each worker owns its batcher. Callbacks use separate pending lists.
+                        let batcher = unsafe { self.worker_batcher(worker_index) };
+                        continuation_index = batcher.callbacks.add_continuous(
                             pair,
                             velocity_b.linear - velocity_a.linear,
                             velocity_a.angular,
@@ -1723,8 +1760,9 @@ impl<TCallbacks: INarrowPhaseCallbacks> NarrowPhaseGeneric<TCallbacks> {
                         let offset_b = pose_b.position - pose_a.position
                             + (velocity_b.linear - velocity_a.linear) * t1;
 
+                        // SAFETY: This worker owns the batcher and both shapes remain registered.
                         unsafe {
-                            worker.batcher.add(
+                            batcher.add(
                                 shape_a,
                                 shape_b,
                                 offset_b,
@@ -1744,11 +1782,13 @@ impl<TCallbacks: INarrowPhaseCallbacks> NarrowPhaseGeneric<TCallbacks> {
 
         if !continuation_index.exists() {
             // No CCD continuation was created, so create a discrete one.
-            let worker = &mut self.overlap_workers[worker_index as usize];
-            continuation_index = worker.batcher.callbacks.add_discrete(pair);
+            // SAFETY: Each worker owns its batcher. Callbacks use separate pending lists.
+            let batcher = unsafe { self.worker_batcher(worker_index) };
+            continuation_index = batcher.callbacks.add_discrete(pair);
             let offset_b = pose_b.position - pose_a.position;
+            // SAFETY: This worker owns the batcher and both shapes remain registered.
             unsafe {
-                worker.batcher.add(
+                batcher.add(
                     shape_a,
                     shape_b,
                     offset_b,
@@ -1770,14 +1810,14 @@ impl<TCallbacks: INarrowPhaseCallbacks> NarrowPhaseGeneric<TCallbacks> {
 
     /// Builds sorting targets from all workers for a given constraint type.
     fn build_sorting_targets(
-        &self,
+        workers: &[OverlapWorker<TCallbacks>],
         list: &mut QuickList<SortConstraintTarget>,
         type_index: i32,
         worker_count: i32,
     ) {
         for i in 0..worker_count {
-            let worker_list = unsafe {
-                self.overlap_workers[i as usize]
+            let worker_list = {
+                workers[i as usize]
                     .pending_constraints
                     .pending_constraints_by_type
                     .get(type_index)
@@ -1803,33 +1843,27 @@ impl<TCallbacks: INarrowPhaseCallbacks> NarrowPhaseGeneric<TCallbacks> {
     }
 
     /// Executes a single preflush job.
-    fn execute_preflush_job(&mut self, _worker_index: i32, job: &PreflushJob) {
+    unsafe fn execute_preflush_job(this: *mut Self, _worker_index: i32, job: &PreflushJob) {
         match job.job_type {
             PreflushJobType::CheckFreshness => {
-                if let Some(ref mut checker) = self.base.freshness_checker {
+                if let Some(ref checker) = (*this).base.freshness_checker {
+                    // SAFETY: Dispatch assigns each worker its own pending lists and pool.
                     unsafe {
                         checker.check_freshness_in_region(
-                            &raw mut self.base.pair_cache,
-                            &raw mut self.base.constraint_remover,
+                            &raw mut (*this).base.pair_cache,
+                            &raw mut (*this).base.constraint_remover,
                             _worker_index,
                             job.start,
                             job.end,
                         );
                     }
                 }
-                self.freshness_jobs_left.fetch_sub(1, Ordering::Release);
+                (*this).freshness_jobs_left.fetch_sub(1, Ordering::Release);
             }
             PreflushJobType::SortContactConstraintType => {
-                // Use raw pointer to avoid borrow conflicts between sorted_constraints and overlap_workers.
-                let self_ptr = self as *mut Self;
-                let sorted = unsafe { (*self_ptr).sorted_constraints.get_mut(job.type_index) };
-                unsafe {
-                    (*self_ptr).build_sorting_targets(
-                        sorted,
-                        job.type_index,
-                        job.worker_index_or_count,
-                    );
-                }
+                // One sort job per type. Search jobs only read the pending lists.
+                let sorted = &mut *(*this).sorted_constraints.get_ptr(job.type_index).cast_mut();
+                Self::build_sorting_targets(&(*this).overlap_workers, sorted, job.type_index, job.worker_index_or_count);
                 let comparer = PendingConstraintComparer;
                 if sorted.count > 1 {
                     Quicksort::sort_keys(
@@ -1841,9 +1875,10 @@ impl<TCallbacks: INarrowPhaseCallbacks> NarrowPhaseGeneric<TCallbacks> {
                 }
             }
             PreflushJobType::SpeculativeConstraintBatchSearch => {
-                let solver = unsafe { &*self.base.solver };
+                let solver = (*this).base.solver;
+                // SAFETY: Job construction partitions speculative indices by type and range.
                 unsafe {
-                    self.overlap_workers[job.worker_index_or_count as usize]
+                    (&(*this).overlap_workers)[job.worker_index_or_count as usize]
                         .pending_constraints
                         .speculative_constraint_batch_search(
                             solver,
@@ -1854,27 +1889,32 @@ impl<TCallbacks: INarrowPhaseCallbacks> NarrowPhaseGeneric<TCallbacks> {
                 }
             }
             PreflushJobType::NondeterministicConstraintAdd => {
-                self.wait_for_freshness_jobs();
-                let np_ptr = &self.base as *const NarrowPhase;
-                let solver = unsafe { &mut *self.base.solver };
-                let pair_cache = &mut self.base.pair_cache;
-                let accessors = &self.base.contact_constraint_accessors;
+                Self::wait_for_freshness_jobs(&(*this).freshness_jobs_left);
+                // The only add job now owns the pending lists, solver and pair cache.
+                let base = &raw mut (*this).base;
+                let np_ptr = base.cast_const();
+                let solver = &mut *(*base).solver;
+                let pair_cache = &mut (*base).pair_cache;
+                let accessors = &(*base).contact_constraint_accessors;
                 for i in 0..job.worker_index_or_count {
-                    self.overlap_workers[i as usize]
+                    (&mut (*this).overlap_workers)[i as usize]
                         .pending_constraints
                         .flush_with_speculative_batches(accessors, np_ptr, solver, pair_cache);
                 }
             }
             PreflushJobType::DeterministicConstraintAdd => {
-                self.wait_for_freshness_jobs();
-                let np_ptr = &self.base as *const NarrowPhase;
-                let solver = unsafe { &mut *self.base.solver };
-                let pair_cache = &mut self.base.pair_cache;
-                let accessors = &self.base.contact_constraint_accessors;
-                let worker_ptrs = &self.base.worker_pending_constraints;
+                Self::wait_for_freshness_jobs(&(*this).freshness_jobs_left);
+                // The only add job now owns the pending lists, solver and pair cache.
+                let base = &raw mut (*this).base;
+                let np_ptr = base.cast_const();
+                let solver = &mut *(*base).solver;
+                let pair_cache = &mut (*base).pair_cache;
+                let accessors = &(*base).contact_constraint_accessors;
+                let worker_ptrs = &(*base).worker_pending_constraints;
                 for (type_index, slot) in accessors.iter().enumerate() {
                     if let Some(ref accessor) = slot {
-                        let sorted = unsafe { self.sorted_constraints.get_mut(type_index as i32) };
+                        let sorted = (*this).sorted_constraints.get_mut(type_index as i32);
+                        // SAFETY: Sorting has joined and only this job adds constraints.
                         unsafe {
                             accessor.deterministically_add(
                                 type_index as i32,
@@ -1889,16 +1929,18 @@ impl<TCallbacks: INarrowPhaseCallbacks> NarrowPhaseGeneric<TCallbacks> {
                 }
             }
             PreflushJobType::AwakenerPhaseOne => {
-                if !self.base.awakener.is_null() {
+                if !(*this).base.awakener.is_null() {
+                    // SAFETY: The dispatch barrier separates awakening phases and jobs own disjoint regions.
                     unsafe {
-                        (*self.base.awakener).execute_phase_one_job(job.job_index);
+                        (*(*this).base.awakener).execute_phase_one_job(job.job_index);
                     }
                 }
             }
             PreflushJobType::AwakenerPhaseTwo => {
-                if !self.base.awakener.is_null() {
+                if !(*this).base.awakener.is_null() {
+                    // SAFETY: The dispatch barrier separates awakening phases and jobs own disjoint regions.
                     unsafe {
-                        (*self.base.awakener).execute_phase_two_job(job.job_index);
+                        (*(*this).base.awakener).execute_phase_two_job(job.job_index);
                     }
                 }
             }
@@ -1907,9 +1949,9 @@ impl<TCallbacks: INarrowPhaseCallbacks> NarrowPhaseGeneric<TCallbacks> {
 
     /// Adding a constraint can grow a type batch, which moves the body references that the freshness
     /// jobs read. Those jobs are short and are handed out first, so this only waits for their tail.
-    fn wait_for_freshness_jobs(&self) {
+    fn wait_for_freshness_jobs(remaining: &AtomicI32) {
         let mut spins = 0;
-        while self.freshness_jobs_left.load(Ordering::Acquire) > 0 {
+        while remaining.load(Ordering::Acquire) > 0 {
             spins += 1;
             if spins < 1000 {
                 std::hint::spin_loop();
@@ -1920,27 +1962,20 @@ impl<TCallbacks: INarrowPhaseCallbacks> NarrowPhaseGeneric<TCallbacks> {
     }
 
     /// Worker loop for multithreaded preflush. Uses atomic increment on preflush_job_index.
-    fn preflush_worker_loop(&mut self, _worker_index: i32) {
-        loop {
-            let job_index = unsafe {
-                AtomicI32::from_ptr(self.preflush_job_index.get()).fetch_add(1, Ordering::AcqRel)
-                    + 1
-            };
-            if job_index >= self.preflush_jobs.count {
-                break;
-            }
-            let job = self.preflush_jobs[job_index];
-            self.execute_preflush_job(_worker_index, &job);
-        }
-    }
-
-    /// Static function pointer for preflush worker dispatch.
-    /// Retrieves `*mut NarrowPhaseGeneric<TCallbacks>` from `dispatcher.unmanaged_context()`.
     fn preflush_worker_loop_fn(worker_index: i32, dispatcher: &dyn IThreadDispatcher) {
+        // SAFETY: The dispatcher retains the context until join. Only the counter
+        // and job list are shared across all phases, never a mutable phase borrow.
         unsafe {
-            let narrow_phase =
-                &mut *(dispatcher.unmanaged_context() as *mut NarrowPhaseGeneric<TCallbacks>);
-            narrow_phase.preflush_worker_loop(worker_index);
+            let phase = dispatcher.unmanaged_context().cast::<Self>();
+            let counter = AtomicI32::from_ptr((*phase).preflush_job_index.get());
+            let jobs = &(*phase).preflush_jobs;
+            loop {
+                let index = counter.fetch_add(1, Ordering::AcqRel) + 1;
+                if index >= jobs.count {
+                    break;
+                }
+                Self::execute_preflush_job(phase, worker_index, jobs.get(index));
+            }
         }
     }
 
@@ -2397,6 +2432,7 @@ impl NarrowPhaseUpdateConstraint {
     /// # Safety
     /// - `narrow_phase_ptr` must point to a valid `NarrowPhaseGeneric<T>` (with NarrowPhase at offset 0).
     /// - All pointer fields in NarrowPhase must be valid.
+    /// - The caller has exclusive access to the target type batch and worker cache.
     pub unsafe fn update_constraint<
         TBodyHandles: Copy,
         TDescription: Copy + IConstraintDescription,
@@ -2411,15 +2447,42 @@ impl NarrowPhaseUpdateConstraint {
         description: &TDescription,
         body_handles: TBodyHandles,
     ) {
-        let np = &mut *(narrow_phase_ptr as *mut NarrowPhase);
-        let pair_cache = &mut np.pair_cache;
-        let solver = &mut *np.solver;
+        Self::update_with::<TBodyHandles, TDescription, TContactImpulses>(
+            narrow_phase_ptr, worker_index, pair, manifold_type_as_constraint_type,
+            new_constraint_cache, new_contact_count, description, body_handles,
+            |batch, bundle, lane| {
+                description.apply_description(&mut *batch, bundle as i32, lane as i32);
+            },
+        );
+    }
+
+    /// Worker accessors write only the lane for this pair. The exclusive public
+    /// entry point also supports custom descriptions that borrow the full batch.
+    #[inline(always)]
+    pub(crate) unsafe fn update_with<
+        TBodyHandles: Copy,
+        TDescription: Copy + IConstraintDescription,
+        TContactImpulses: Copy + Default,
+    >(
+        narrow_phase_ptr: *mut u8,
+        worker_index: i32,
+        pair: CollidablePair,
+        manifold_type_as_constraint_type: i32,
+        new_constraint_cache: &mut ConstraintCache,
+        new_contact_count: i32,
+        description: &TDescription,
+        body_handles: TBodyHandles,
+        write: impl FnOnce(*mut crate::physics::constraints::type_batch::TypeBatch, usize, usize),
+    ) {
+        let np = &*(narrow_phase_ptr as *const NarrowPhase);
+        let pair_cache = &np.pair_cache;
+        let solver = &*np.solver;
 
         if let Some(index) = pair_cache.index_of(&pair) {
             // Previous frame had a constraint for this pair.
             let cache_ptr = pair_cache.get_cache(index) as *const ConstraintCache;
             let old_constraint_handle = (*cache_ptr).constraint_handle;
-            let constraint_reference = solver.get_constraint_reference(old_constraint_handle);
+            let constraint_reference = solver.lookup_constraint(old_constraint_handle);
             let type_batch = &*constraint_reference.type_batch_pointer;
 
             let mut new_impulses = TContactImpulses::default();
@@ -2446,12 +2509,11 @@ impl NarrowPhaseUpdateConstraint {
                 // Same type — just update in place.
                 new_constraint_cache.constraint_handle = old_constraint_handle;
                 pair_cache.update(index, new_constraint_cache);
-                solver.apply_description_without_waking(
-                    &constraint_reference,
-                    |type_batch, bundle_index, inner_index| {
-                        description.apply_description(type_batch, bundle_index, inner_index);
-                    },
+                let (mut bundle, mut lane) = (0, 0);
+                crate::utilities::bundle_indexing::BundleIndexing::get_bundle_indices(
+                    constraint_reference.index_in_type_batch as usize, &mut bundle, &mut lane,
                 );
+                write(constraint_reference.type_batch_pointer, bundle, lane);
                 accessor.scatter_new_impulses(
                     &constraint_reference,
                     &new_impulses as *const TContactImpulses as *const f32,
@@ -2469,8 +2531,9 @@ impl NarrowPhaseUpdateConstraint {
                     body_handles,
                     description,
                 );
-                np.constraint_remover
-                    .enqueue_removal(worker_index, old_constraint_handle);
+                ConstraintRemover::enqueue_removal_job(
+                    (&raw const np.constraint_remover).cast_mut(), worker_index, old_constraint_handle,
+                );
             }
         } else {
             // No preexisting constraint; add a fresh constraint and pair cache entry.
@@ -2518,7 +2581,7 @@ impl NarrowPhaseUpdateConstraint {
 /// All pointer fields in np must be valid.
 #[inline(always)]
 unsafe fn add_constraint_core<TBodyHandles: Copy, TDescription: Copy, TContactImpulses: Copy>(
-    np: &mut NarrowPhase,
+    np: &NarrowPhase,
     worker_index: i32,
     manifold_constraint_type: i32,
     pair: CollidablePair,
@@ -2527,7 +2590,8 @@ unsafe fn add_constraint_core<TBodyHandles: Copy, TDescription: Copy, TContactIm
     body_handles: TBodyHandles,
     description: &TDescription,
 ) {
-    let pending = &mut *np.worker_pending_constraints[worker_index as usize];
+    let pending = np.worker_pending_constraints[worker_index as usize];
+    let pending = &mut *pending;
     pending.add_constraint(
         manifold_constraint_type,
         pair,

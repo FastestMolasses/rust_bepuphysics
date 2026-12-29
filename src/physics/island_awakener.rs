@@ -158,10 +158,6 @@ impl IslandAwakener {
         unsafe { &*self.solver }
     }
 
-    fn solver_mut(&self) -> &mut Solver {
-        unsafe { &mut *self.solver }
-    }
-
     fn bodies(&self) -> &Bodies {
         unsafe { &*self.bodies }
     }
@@ -290,8 +286,10 @@ impl IslandAwakener {
 
     /// Worker function for MT phase one dispatch.
     fn phase_one_worker_fn(_worker_index: i32, dispatcher: &dyn IThreadDispatcher) {
+        // SAFETY: Dispatch fixes the job list until join. Atomic claims assign
+        // disjoint destination regions to workers within this phase.
         unsafe {
-            let awakener = &mut *(dispatcher.unmanaged_context() as *mut IslandAwakener);
+            let awakener = &*(dispatcher.unmanaged_context() as *const IslandAwakener);
             loop {
                 let index = AtomicI32::from_ptr(awakener.job_index.get())
                     .fetch_add(1, Ordering::AcqRel)
@@ -306,8 +304,10 @@ impl IslandAwakener {
 
     /// Worker function for MT phase two dispatch.
     fn phase_two_worker_fn(_worker_index: i32, dispatcher: &dyn IThreadDispatcher) {
+        // SAFETY: Dispatch fixes the job list until join. Atomic claims assign
+        // disjoint destination regions to workers within this phase.
         unsafe {
-            let awakener = &mut *(dispatcher.unmanaged_context() as *mut IslandAwakener);
+            let awakener = &*(dispatcher.unmanaged_context() as *const IslandAwakener);
             loop {
                 let index = AtomicI32::from_ptr(awakener.job_index.get())
                     .fetch_add(1, Ordering::AcqRel)
@@ -332,17 +332,17 @@ impl IslandAwakener {
                 }
             }
             PhaseOneJobType::UpdateBatchReferencedHandles => {
-                let solver = self.solver_mut();
+                let solver = self.solver;
                 let batch_index = job.batch_index;
-                let target = solver.batch_referenced_handles.get(batch_index);
+                let target = (*solver).batch_referenced_handles.get(batch_index);
                 for i in 0..self.unique_set_indices.count {
                     let set_index = *self.unique_set_indices.get(i);
-                    let source_set = solver.sets.get(set_index);
+                    let source_set = (*solver).sets.get(set_index);
                     if source_set.batches.count > batch_index {
                         let batch = source_set.batches.get(batch_index);
                         for type_batch_index in 0..batch.type_batches.count {
                             let type_batch = batch.type_batches.get(type_batch_index);
-                            let tp = solver.type_processors[type_batch.type_id as usize]
+                            let tp = (&(*solver).type_processors)[type_batch.type_id as usize]
                                 .as_ref()
                                 .unwrap();
                             tp.inner()
@@ -354,8 +354,7 @@ impl IslandAwakener {
             PhaseOneJobType::MoveFallbackBatchBodies => {
                 // Move fallback batch body tracking from sleeping sets to active set.
                 // Inactive sets store body handles; active set stores body indices. Make the transition.
-                let solver = self.solver_mut();
-                let solver_ptr = solver as *mut Solver;
+                let solver_ptr = self.solver;
                 let bodies = &*self.bodies;
                 for i in 0..self.unique_set_indices.count {
                     let set_index = *self.unique_set_indices.get(i);
@@ -382,8 +381,7 @@ impl IslandAwakener {
                             let body_location = bodies.handle_to_location.get(body_handle);
                             debug_assert!(body_location.set_index == 0,
                                 "Any batch moved into active set should deal with bodies already in the active set.");
-                            (*solver_ptr)
-                                .active_set_mut()
+                            (*(*solver_ptr).sets.get_ptr(0).cast_mut())
                                 .sequential_fallback
                                 .dynamic_body_constraint_counts
                                 .add_unsafely(body_location.index, value);
@@ -392,33 +390,32 @@ impl IslandAwakener {
                 }
             }
             PhaseOneJobType::CopyBodyRegion => {
-                let bodies = &mut *self.bodies;
-                let source_set_ptr = bodies.sets.get(job.source_set) as *const BodySet;
-                let target_set = bodies.active_set_mut();
+                let bodies = &*self.bodies;
+                let source_set = bodies.sets.get(job.source_set);
+                let target_set = bodies.active_set();
 
                 // Copy body data from sleeping set to active set
-                (*source_set_ptr).collidables.copy_to(
+                source_set.collidables.copy_to_region(
                     job.source_start,
-                    &mut target_set.collidables,
+                    &target_set.collidables,
                     job.target_start,
                     job.count,
                 );
-                (*source_set_ptr).constraints.copy_to(
+                source_set.constraints.copy_to_region(
                     job.source_start,
-                    &mut target_set.constraints,
+                    &target_set.constraints,
                     job.target_start,
                     job.count,
                 );
-                (*source_set_ptr).dynamics_state.copy_to(
+                source_set.dynamics_state.copy_to_region(
                     job.source_start,
-                    &mut target_set.dynamics_state,
+                    &target_set.dynamics_state,
                     job.target_start,
                     job.count,
                 );
 
                 // This rescans the memory, but it should be still floating in cache ready to access.
-                let source_set = &*source_set_ptr;
-                let solver = &mut *self.solver;
+                let solver = self.solver;
                 for i in 0..job.count {
                     let source_body_index = i + job.source_start;
                     if Bodies::is_kinematic_unsafe_gc_hole(
@@ -430,7 +427,7 @@ impl IslandAwakener {
                     ) && source_set.constraints.get(source_body_index).count > 0
                     {
                         // SpinLock: acquire
-                        while solver
+                        while (*solver)
                             .constrained_kinematic_lock
                             .compare_exchange_weak(
                                 false,
@@ -442,25 +439,25 @@ impl IslandAwakener {
                         {
                             std::hint::spin_loop();
                         }
-                        solver
+                        (*solver)
                             .constrained_kinematic_handles
                             .add_unsafely(&source_set.index_to_handle.get(source_body_index).0);
                         // SpinLock: release
-                        solver
+                        (*solver)
                             .constrained_kinematic_lock
                             .store(false, std::sync::atomic::Ordering::Release);
                     }
                 }
 
-                (*source_set_ptr).activity.copy_to(
+                source_set.activity.copy_to_region(
                     job.source_start,
-                    &mut target_set.activity,
+                    &target_set.activity,
                     job.target_start,
                     job.count,
                 );
-                (*source_set_ptr).index_to_handle.copy_to(
+                source_set.index_to_handle.copy_to_region(
                     job.source_start,
-                    &mut target_set.index_to_handle,
+                    &target_set.index_to_handle,
                     job.target_start,
                     job.count,
                 );
@@ -468,7 +465,7 @@ impl IslandAwakener {
                 if self.reset_activity_states {
                     // Reset activity states for woken bodies
                     for target_index in job.target_start..(job.target_start + job.count) {
-                        let activity = target_set.activity.get_mut(target_index);
+                        let activity = &mut *target_set.activity.get_ptr(target_index).cast_mut();
                         activity.timesteps_under_threshold_count = 0;
                         activity.sleep_candidate = false;
                     }
@@ -483,9 +480,9 @@ impl IslandAwakener {
             PhaseTwoJobType::BroadPhase => {
                 // Move collidables from static tree back to active tree.
                 // The broad phase add/remove has a dependency on the body copies (hence phase two).
-                let bodies = &mut *self.bodies;
+                let bodies = &*self.bodies;
                 let broad_phase = &mut *self.broad_phase;
-                let statics = &mut *self.statics;
+                let statics = self.statics;
 
                 for i in 0..self.unique_set_indices.count {
                     let set_index = *self.unique_set_indices.get(i);
@@ -497,10 +494,8 @@ impl IslandAwakener {
                         let body_location = *bodies.handle_to_location.get(handle_value);
                         debug_assert!(body_location.set_index == 0);
                         // The broad phase index value is currently the static index.
-                        let collidable = bodies
-                            .active_set_mut()
-                            .collidables
-                            .get_mut(body_location.index);
+                        let collidable = &mut *bodies.active_set().collidables
+                            .get_ptr(body_location.index).cast_mut();
                         let broad_phase_index = collidable.broad_phase_index;
                         if broad_phase_index >= 0 {
                             // Get bounds from static tree.
@@ -518,14 +513,14 @@ impl IslandAwakener {
                             if broad_phase.remove_static_at(static_index_to_remove, &mut moved_leaf)
                             {
                                 if moved_leaf.mobility() == CollidableMobility::Static {
-                                    statics
-                                        .get_direct_reference_mut(moved_leaf.static_handle())
-                                        .broad_phase_index = static_index_to_remove;
+                                    let index = *(*statics).handle_to_index.get(moved_leaf.static_handle().0);
+                                    (*(*statics).statics_buffer.get_ptr(index).cast_mut()).broad_phase_index =
+                                        static_index_to_remove;
                                 } else {
-                                    bodies.update_collidable_broad_phase_index(
-                                        moved_leaf.body_handle(),
-                                        static_index_to_remove,
-                                    );
+                                    let location = bodies.handle_to_location.get(moved_leaf.body_handle().0);
+                                    let moved = bodies.sets.get(location.set_index)
+                                        .collidables.get_ptr(location.index).cast_mut();
+                                    (*moved).broad_phase_index = static_index_to_remove;
                                 }
                             }
                         }
@@ -534,7 +529,7 @@ impl IslandAwakener {
             }
             PhaseTwoJobType::CopyConstraintRegion => {
                 let j = &job.copy_constraint_region;
-                let solver = self.solver_mut();
+                let solver = self.solver();
                 let type_proc = solver.type_processors[j.type_id as usize].as_ref().unwrap();
                 type_proc.inner().copy_sleeping_to_active(
                     j.source_set,
@@ -549,7 +544,7 @@ impl IslandAwakener {
                 );
             }
             PhaseTwoJobType::AddFallbackTypeBatchConstraints => {
-                let solver = self.solver_mut();
+                let solver = self.solver();
                 let bodies = &*self.bodies;
                 for i in 0..job.fallback_sources.len() {
                     let source = *job.fallback_sources.get(i);

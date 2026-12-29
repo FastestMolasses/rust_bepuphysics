@@ -499,9 +499,9 @@ impl<
         }
     }
 
-    fn warm_start(
+    unsafe fn warm_start(
         &self,
-        type_batch: &mut TypeBatch,
+        type_batch: &TypeBatch,
         bodies: &Bodies,
         integration_flags: &crate::utilities::memory::buffer::Buffer<
             crate::utilities::collections::index_set::IndexSet,
@@ -517,12 +517,14 @@ impl<
     ) {
         let _ = inverse_dt;
 
+        // SAFETY: The solver reserves these bundles and their dynamic bodies
+        // for this worker until the stage completes. Descriptors stay shared.
         unsafe {
-            let prestep_bundles = type_batch.prestep_data.as_mut_ptr() as *mut TPrestepData;
+            let prestep_bundles = type_batch.prestep_data.as_ptr().cast_mut() as *mut TPrestepData;
             let body_ref_bundles =
-                type_batch.body_references.as_mut_ptr() as *mut FourBodyReferences;
+                type_batch.body_references.as_ptr().cast_mut() as *mut FourBodyReferences;
             let impulse_bundles =
-                type_batch.accumulated_impulses.as_mut_ptr() as *mut TAccumulatedImpulse;
+                type_batch.accumulated_impulses.as_ptr().cast_mut() as *mut TAccumulatedImpulse;
 
             let angular_mode = velocity_callbacks
                 .map(|cb| cb.angular_mode)
@@ -668,21 +670,23 @@ impl<
         }
     }
 
-    fn solve(
+    unsafe fn solve(
         &self,
-        type_batch: &mut TypeBatch,
+        type_batch: &TypeBatch,
         bodies: &Bodies,
         dt: f32,
         inverse_dt: f32,
         start_bundle: i32,
         exclusive_end_bundle: i32,
     ) {
+        // SAFETY: The solver reserves these bundles and their dynamic bodies
+        // for this worker until the stage completes. Descriptors stay shared.
         unsafe {
-            let prestep_bundles = type_batch.prestep_data.as_mut_ptr() as *mut TPrestepData;
+            let prestep_bundles = type_batch.prestep_data.as_ptr().cast_mut() as *mut TPrestepData;
             let body_ref_bundles =
-                type_batch.body_references.as_mut_ptr() as *mut FourBodyReferences;
+                type_batch.body_references.as_ptr().cast_mut() as *mut FourBodyReferences;
             let impulse_bundles =
-                type_batch.accumulated_impulses.as_mut_ptr() as *mut TAccumulatedImpulse;
+                type_batch.accumulated_impulses.as_ptr().cast_mut() as *mut TAccumulatedImpulse;
 
             for i in start_bundle..exclusive_end_bundle {
                 let idx = i as usize;
@@ -773,19 +777,21 @@ impl<
         }
     }
 
-    fn incrementally_update_for_substep(
+    unsafe fn incrementally_update_for_substep(
         &self,
-        type_batch: &mut TypeBatch,
+        type_batch: &TypeBatch,
         bodies: &Bodies,
         dt: f32,
         _inverse_dt: f32,
         start_bundle: i32,
         exclusive_end_bundle: i32,
     ) {
+        // SAFETY: The solver reserves these bundles and their dynamic bodies
+        // for this worker until the stage completes. Descriptors stay shared.
         unsafe {
-            let prestep_bundles = type_batch.prestep_data.as_mut_ptr() as *mut TPrestepData;
+            let prestep_bundles = type_batch.prestep_data.as_ptr().cast_mut() as *mut TPrestepData;
             let body_ref_bundles =
-                type_batch.body_references.as_mut_ptr() as *mut FourBodyReferences;
+                type_batch.body_references.as_ptr().cast_mut() as *mut FourBodyReferences;
             let dt_wide = Vector::<f32>::splat(dt);
 
             for i in start_bundle..exclusive_end_bundle {
@@ -861,6 +867,8 @@ impl<
         end_index: i32,
         target_type_batch: &mut TypeBatch,
     ) {
+        // SAFETY: Setup reserves disjoint output ranges. Adjacent jobs can
+        // share a bundle, so only take write access to the assigned lanes.
         unsafe {
             let active_set = solver.active_set();
             let active_body_set = bodies.active_set();
@@ -886,21 +894,21 @@ impl<
 
                 // Copy prestep data lane
                 crate::utilities::gather_scatter::GatherScatter::copy_lane::<TPrestepData>(
-                    &*(source_type_batch.prestep_data.as_ptr() as *const TPrestepData)
+                    (source_type_batch.prestep_data.as_ptr() as *const TPrestepData)
                         .add(source_bundle),
                     source_inner,
-                    &mut *(target_type_batch.prestep_data.as_mut_ptr() as *mut TPrestepData)
+                    (target_type_batch.prestep_data.as_ptr().cast_mut() as *mut TPrestepData)
                         .add(target_bundle),
                     target_inner,
                 );
 
                 // Copy accumulated impulses lane
                 crate::utilities::gather_scatter::GatherScatter::copy_lane::<TAccumulatedImpulse>(
-                    &*(source_type_batch.accumulated_impulses.as_ptr()
+                    (source_type_batch.accumulated_impulses.as_ptr()
                         as *const TAccumulatedImpulse)
                         .add(source_bundle),
                     source_inner,
-                    &mut *(target_type_batch.accumulated_impulses.as_mut_ptr()
+                    (target_type_batch.accumulated_impulses.as_ptr().cast_mut()
                         as *mut TAccumulatedImpulse)
                         .add(target_bundle),
                     target_inner,
@@ -910,7 +918,7 @@ impl<
                 let src_refs = &*(source_type_batch.body_references.as_ptr()
                     as *const FourBodyReferences)
                     .add(source_bundle);
-                let dst_refs = &mut *(target_type_batch.body_references.as_mut_ptr()
+                let dst_refs = (target_type_batch.body_references.as_ptr().cast_mut()
                     as *mut FourBodyReferences)
                     .add(target_bundle);
 
@@ -918,22 +926,22 @@ impl<
                 let encoded_index_b = src_refs.index_b[source_inner];
                 let encoded_index_c = src_refs.index_c[source_inner];
                 let encoded_index_d = src_refs.index_d[source_inner];
-                dst_refs.index_a[target_inner] = active_body_set
+                *(&raw mut (*dst_refs).index_a).cast::<i32>().add(target_inner) = active_body_set
                     .index_to_handle
                     .get(encoded_index_a & Bodies::BODY_REFERENCE_MASK)
                     .0
                     | (encoded_index_a & (Bodies::KINEMATIC_MASK as i32));
-                dst_refs.index_b[target_inner] = active_body_set
+                *(&raw mut (*dst_refs).index_b).cast::<i32>().add(target_inner) = active_body_set
                     .index_to_handle
                     .get(encoded_index_b & Bodies::BODY_REFERENCE_MASK)
                     .0
                     | (encoded_index_b & (Bodies::KINEMATIC_MASK as i32));
-                dst_refs.index_c[target_inner] = active_body_set
+                *(&raw mut (*dst_refs).index_c).cast::<i32>().add(target_inner) = active_body_set
                     .index_to_handle
                     .get(encoded_index_c & Bodies::BODY_REFERENCE_MASK)
                     .0
                     | (encoded_index_c & (Bodies::KINEMATIC_MASK as i32));
-                dst_refs.index_d[target_inner] = active_body_set
+                *(&raw mut (*dst_refs).index_d).cast::<i32>().add(target_inner) = active_body_set
                     .index_to_handle
                     .get(encoded_index_d & Bodies::BODY_REFERENCE_MASK)
                     .0
@@ -954,6 +962,8 @@ impl<
         bodies: &crate::physics::bodies::Bodies,
         solver: &crate::physics::solver::Solver,
     ) {
+        // SAFETY: Setup reserves disjoint output ranges. Adjacent jobs can
+        // share a bundle, so only take write access to the assigned lanes.
         unsafe {
             let source_type_batch = solver
                 .sets
@@ -962,13 +972,8 @@ impl<
                 .get(batch_index)
                 .type_batches
                 .get(source_type_batch_index);
-            let active_set_ptr =
-                solver.sets.as_ptr() as *mut crate::physics::constraint_set::ConstraintSet;
-            let target_type_batch = (*active_set_ptr)
-                .batches
-                .get_mut(batch_index)
-                .type_batches
-                .get_mut(target_type_batch_index);
+            let target_type_batch = solver.sets.get(0).batches.get(batch_index)
+                .type_batches.get(target_type_batch_index);
 
             let vector_shift = crate::utilities::bundle_indexing::BundleIndexing::vector_shift();
             let vector_mask = crate::utilities::bundle_indexing::VECTOR_MASK;
@@ -994,7 +999,7 @@ impl<
                         .add(prestep_size * source_bundle_start),
                     target_type_batch
                         .prestep_data
-                        .as_mut_ptr()
+                        .as_ptr().cast_mut()
                         .add(prestep_size * target_bundle_start),
                     prestep_size * bundle_count,
                 );
@@ -1005,7 +1010,7 @@ impl<
                         .add(impulse_size * source_bundle_start),
                     target_type_batch
                         .accumulated_impulses
-                        .as_mut_ptr()
+                        .as_ptr().cast_mut()
                         .add(impulse_size * target_bundle_start),
                     impulse_size * bundle_count,
                 );
@@ -1018,19 +1023,19 @@ impl<
                     let target_bundle = target_index >> vector_shift;
                     let target_inner = target_index & vector_mask;
                     crate::utilities::gather_scatter::GatherScatter::copy_lane::<TPrestepData>(
-                        &*(source_type_batch.prestep_data.as_ptr() as *const TPrestepData)
+                        (source_type_batch.prestep_data.as_ptr() as *const TPrestepData)
                             .add(source_bundle),
                         source_inner,
-                        &mut *(target_type_batch.prestep_data.as_mut_ptr() as *mut TPrestepData)
+                        (target_type_batch.prestep_data.as_ptr().cast_mut() as *mut TPrestepData)
                             .add(target_bundle),
                         target_inner,
                     );
                     crate::utilities::gather_scatter::GatherScatter::copy_lane::<TAccumulatedImpulse>(
-                        &*(source_type_batch.accumulated_impulses.as_ptr()
+                        (source_type_batch.accumulated_impulses.as_ptr()
                             as *const TAccumulatedImpulse)
                             .add(source_bundle),
                         source_inner,
-                        &mut *(target_type_batch.accumulated_impulses.as_mut_ptr()
+                        (target_type_batch.accumulated_impulses.as_ptr().cast_mut()
                             as *mut TAccumulatedImpulse)
                             .add(target_bundle),
                         target_inner,
@@ -1050,7 +1055,7 @@ impl<
                 let src_refs = &*(source_type_batch.body_references.as_ptr()
                     as *const FourBodyReferences)
                     .add(source_bundle);
-                let dst_refs = &mut *(target_type_batch.body_references.as_mut_ptr()
+                let dst_refs = (target_type_batch.body_references.as_ptr().cast_mut()
                     as *mut FourBodyReferences)
                     .add(target_bundle);
 
@@ -1058,22 +1063,22 @@ impl<
                 let encoded_handle_b = src_refs.index_b[source_inner];
                 let encoded_handle_c = src_refs.index_c[source_inner];
                 let encoded_handle_d = src_refs.index_d[source_inner];
-                dst_refs.index_a[target_inner] = bodies
+                *(&raw mut (*dst_refs).index_a).cast::<i32>().add(target_inner) = bodies
                     .handle_to_location
                     .get(encoded_handle_a & Bodies::BODY_REFERENCE_MASK)
                     .index
                     | (encoded_handle_a & (Bodies::KINEMATIC_MASK as i32));
-                dst_refs.index_b[target_inner] = bodies
+                *(&raw mut (*dst_refs).index_b).cast::<i32>().add(target_inner) = bodies
                     .handle_to_location
                     .get(encoded_handle_b & Bodies::BODY_REFERENCE_MASK)
                     .index
                     | (encoded_handle_b & (Bodies::KINEMATIC_MASK as i32));
-                dst_refs.index_c[target_inner] = bodies
+                *(&raw mut (*dst_refs).index_c).cast::<i32>().add(target_inner) = bodies
                     .handle_to_location
                     .get(encoded_handle_c & Bodies::BODY_REFERENCE_MASK)
                     .index
                     | (encoded_handle_c & (Bodies::KINEMATIC_MASK as i32));
-                dst_refs.index_d[target_inner] = bodies
+                *(&raw mut (*dst_refs).index_d).cast::<i32>().add(target_inner) = bodies
                     .handle_to_location
                     .get(encoded_handle_d & Bodies::BODY_REFERENCE_MASK)
                     .index
@@ -1086,7 +1091,7 @@ impl<
                 location.set_index = 0;
                 location.batch_index = batch_index;
                 location.index_in_type_batch = target_index;
-                *target_type_batch.index_to_handle.get_mut(target_index) = constraint_handle;
+                *target_type_batch.index_to_handle.get_ptr(target_index).cast_mut() = constraint_handle;
             }
         }
     }
@@ -1099,6 +1104,7 @@ impl<
         bodies: &crate::physics::bodies::Bodies,
         solver: &crate::physics::solver::Solver,
     ) {
+        // SAFETY: Only this fallback job appends to the preallocated target type batch.
         unsafe {
             let fallback_batch_index = solver.fallback_batch_threshold();
             let source_type_batch = solver
@@ -1108,13 +1114,9 @@ impl<
                 .get(fallback_batch_index)
                 .type_batches
                 .get(source_type_batch_index);
-            let active_set_ptr =
-                solver.sets.as_ptr() as *mut crate::physics::constraint_set::ConstraintSet;
-            let target_type_batch = (*active_set_ptr)
-                .batches
-                .get_mut(fallback_batch_index)
-                .type_batches
-                .get_mut(target_type_batch_index);
+            // One fallback job owns each complete destination type batch.
+            let target_type_batch = &mut *solver.sets.get(0).batches.get(fallback_batch_index)
+                .type_batches.span.get_ptr(target_type_batch_index).cast_mut();
 
             let vector_shift = crate::utilities::bundle_indexing::BundleIndexing::vector_shift();
             let vector_mask = crate::utilities::bundle_indexing::VECTOR_MASK;

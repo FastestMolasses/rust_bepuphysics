@@ -548,6 +548,8 @@ impl IslandSleeper {
     }
 
     fn gather_worker(worker_index: i32, dispatcher: &dyn IThreadDispatcher) {
+        // SAFETY: Dispatch keeps the job lists fixed. Each claim owns a
+        // distinct range or removal operation and uses this worker's cache.
         unsafe {
             let sleeper = &*(dispatcher.unmanaged_context() as *const IslandSleeper);
             let bodies_ptr = sleeper.bodies;
@@ -567,16 +569,16 @@ impl IslandSleeper {
                         .get(job.target_set_index_in_reference_list);
                     for target_index in job.start_index..job.end_index {
                         let source_index = *job.source_indices.get(target_index);
-                        let target_set = (*bodies_ptr).sets.get_mut(job.target_set_index);
-                        *target_set.index_to_handle.get_mut(target_index) =
+                        let target_set = (*bodies_ptr).sets.get(job.target_set_index);
+                        *target_set.index_to_handle.get_ptr(target_index).cast_mut() =
                             *source_set.index_to_handle.get(source_index);
-                        *target_set.activity.get_mut(target_index) =
+                        *target_set.activity.get_ptr(target_index).cast_mut() =
                             *source_set.activity.get(source_index);
                         let source_collidable = *source_set.collidables.get(source_index);
-                        *target_set.collidables.get_mut(target_index) = source_collidable;
-                        *target_set.constraints.get_mut(target_index) =
+                        *target_set.collidables.get_ptr(target_index).cast_mut() = source_collidable;
+                        *target_set.constraints.get_ptr(target_index).cast_mut() =
                             *source_set.constraints.get(source_index);
-                        *target_set.dynamics_state.get_mut(target_index) =
+                        *target_set.dynamics_state.get_ptr(target_index).cast_mut() =
                             *source_set.dynamics_state.get(source_index);
 
                         if source_collidable.shape.exists() {
@@ -593,13 +595,14 @@ impl IslandSleeper {
                         }
                     }
                 } else {
-                    let target_type_batch = (*solver_ptr)
+                    // The gather API takes a mutable descriptor. Only its backing lanes change.
+                    let mut target_type_batch = *(*solver_ptr)
                         .sets
-                        .get_mut(job.target_set_index)
+                        .get(job.target_set_index)
                         .batches
-                        .get_mut(job.target_batch_index)
+                        .get(job.target_batch_index)
                         .type_batches
-                        .get_mut(job.target_type_batch_index);
+                        .get(job.target_type_batch_index);
                     let tp = (&(*solver_ptr).type_processors)[target_type_batch.type_id as usize]
                         .as_ref()
                         .unwrap();
@@ -614,12 +617,12 @@ impl IslandSleeper {
                         &source_scaffold,
                         job.start_index,
                         job.end_index,
-                        &mut *target_type_batch,
+                        &mut target_type_batch,
                     );
-                    let constraint_remover = &mut *sleeper.constraint_remover;
+                    let constraint_remover = sleeper.constraint_remover;
                     for index_in_type_batch in job.start_index..job.end_index {
                         let handle = *target_type_batch.index_to_handle.get(index_in_type_batch);
-                        constraint_remover.enqueue_removal(worker_index, handle);
+                        ConstraintRemover::enqueue_removal_job(constraint_remover, worker_index, handle);
                     }
                 }
             }
@@ -627,8 +630,10 @@ impl IslandSleeper {
     }
 
     fn execute_removal_worker(worker_index: i32, dispatcher: &dyn IThreadDispatcher) {
+        // SAFETY: Dispatch keeps the job lists fixed. Each claim owns a
+        // distinct range or removal operation and uses this worker's cache.
         unsafe {
-            let sleeper = &mut *(dispatcher.unmanaged_context() as *mut IslandSleeper);
+            let sleeper = &*(dispatcher.unmanaged_context() as *const IslandSleeper);
             loop {
                 let index =
                     AtomicI32::from_ptr(sleeper.job_index.get()).fetch_add(1, Ordering::AcqRel) + 1;
@@ -642,6 +647,8 @@ impl IslandSleeper {
     }
 
     fn type_batch_constraint_removal_worker(worker_index: i32, dispatcher: &dyn IThreadDispatcher) {
+        // SAFETY: Dispatch keeps the job lists fixed. Each claim owns a
+        // distinct range or removal operation and uses this worker's cache.
         unsafe {
             let sleeper = &*(dispatcher.unmanaged_context() as *const IslandSleeper);
             loop {
@@ -650,17 +657,16 @@ impl IslandSleeper {
                 if index >= sleeper.type_batch_constraint_removal_job_count {
                     break;
                 }
-                (&mut *sleeper.constraint_remover).remove_constraints_from_type_batch(index);
+                ConstraintRemover::remove_constraints_from_type_batch_job(sleeper.constraint_remover, index);
             }
             let _ = worker_index;
         }
     }
 
-    unsafe fn execute_removal(&mut self, job: RemovalJob) {
-        let pool = &mut *self.pool;
+    unsafe fn execute_removal(&self, job: RemovalJob) {
         match job.job_type {
             RemovalJobType::RemoveFromBatchReferencedHandles => {
-                (&mut *self.constraint_remover).remove_constraints_from_batch_referenced_handles();
+                ConstraintRemover::remove_constraints_from_batch_referenced_handles_job(self.constraint_remover);
             }
             RemovalJobType::RemoveBodiesFromActiveSet => {
                 let bodies_ptr = self.bodies;
@@ -679,7 +685,7 @@ impl IslandSleeper {
                             location.set_index == 0,
                             "Set should still be 0 at this point."
                         );
-                        (&mut *self.constraint_remover).try_remove_body_from_constrained_kinematics_and_remove_all_constraints_for_body_from_fallback_batch(body_handle, location.index);
+                        ConstraintRemover::remove_sleeping_body(self.constraint_remover, body_handle, location.index);
                         (*bodies_ptr).remove_from_active_set(location.index);
                         let location = (*bodies_ptr).handle_to_location.get_mut(body_handle.0);
                         location.set_index = set_index;
@@ -689,19 +695,23 @@ impl IslandSleeper {
             }
             RemovalJobType::AddCollidablesToStaticTree => {
                 let bodies_ptr = self.bodies;
-                let broad_phase = &mut *self.broad_phase;
+                let broad_phase = self.broad_phase;
                 for set_ref_index in 0..self.new_inactive_sets.count {
                     let set_ref = self.new_inactive_sets.get(set_ref_index);
-                    let set = (*bodies_ptr).sets.get_mut(set_ref.index);
+                    let set = (*bodies_ptr).sets.get(set_ref.index);
                     for body_index in 0..set.count {
-                        let collidable = set.collidables.get_mut(body_index);
+                        let collidable = &mut *set.collidables.get_ptr(body_index).cast_mut();
                         if collidable.shape.exists() {
                             let data = set_ref.broad_phase_data.get(body_index);
-                            collidable.broad_phase_index = broad_phase.add_static(
-                                data.reference,
-                                &data.bounds_min,
-                                &data.bounds_max,
+                            // Capacity was reserved before dispatch. The pair cache
+                            // job owns the pool, and body removal owns the active tree.
+                            let leaf = (*broad_phase).static_tree.add_preallocated(
+                                crate::utilities::bounding_box::BoundingBox {
+                                    min: data.bounds_min, max: data.bounds_max, _pad0: 0., _pad1: 0.,
+                                },
                             );
+                            *(*broad_phase).static_leaves.get_mut(leaf) = data.reference;
+                            collidable.broad_phase_index = leaf;
                         } else {
                             collidable.broad_phase_index = -1;
                         }
@@ -723,15 +733,15 @@ impl IslandSleeper {
                             largest_body_count = set_count;
                         }
                     }
-                    let mut set_builder = SleepingSetBuilder::new(pool, largest_body_count * 4);
+                    let mut set_builder = SleepingSetBuilder::new(&mut *self.pool, largest_body_count * 4);
                     for i in 0..self.new_inactive_sets.count {
                         pair_cache.sleep_type_batch_pairs(
                             &mut set_builder,
                             self.new_inactive_sets.get(i).index,
-                            &*solver_ptr,
+                            (*solver_ptr).sets.get(self.new_inactive_sets.get(i).index),
                         );
                     }
-                    set_builder.dispose(pool);
+                    set_builder.dispose(&mut *self.pool);
                 }
             }
         }

@@ -453,9 +453,13 @@ pub trait ITypeProcessor {
     ///
     /// When `batch_integration_mode` is not `Never`, the warm start also integrates body
     /// state (pose and/or velocity) for bodies whose first constraint appearance is in this batch.
-    fn warm_start(
+    ///
+    /// # Safety
+    /// The solver must reserve the specified bundles and all writable body
+    /// state for this job, keeping backing storage fixed until the stage joins.
+    unsafe fn warm_start(
         &self,
-        type_batch: &mut TypeBatch,
+        type_batch: &TypeBatch,
         bodies: &crate::physics::bodies::Bodies,
         integration_flags: &crate::utilities::memory::buffer::Buffer<
             crate::utilities::collections::index_set::IndexSet,
@@ -486,9 +490,13 @@ pub trait ITypeProcessor {
     }
 
     /// Solves the constraint velocity iteration for the given bundle range.
-    fn solve(
+    ///
+    /// # Safety
+    /// The solver must reserve the specified bundles and all writable body
+    /// state for this job, keeping backing storage fixed until the stage joins.
+    unsafe fn solve(
         &self,
-        type_batch: &mut TypeBatch,
+        type_batch: &TypeBatch,
         bodies: &crate::physics::bodies::Bodies,
         dt: f32,
         inverse_dt: f32,
@@ -508,9 +516,13 @@ pub trait ITypeProcessor {
 
     /// Performs an incremental update for substeps beyond the first.
     /// Only called for constraint types where `requires_incremental_substep_updates` returns true.
-    fn incrementally_update_for_substep(
+    ///
+    /// # Safety
+    /// The solver must reserve the specified bundles and all writable body
+    /// state for this job, keeping backing storage fixed until the stage joins.
+    unsafe fn incrementally_update_for_substep(
         &self,
-        type_batch: &mut TypeBatch,
+        type_batch: &TypeBatch,
         bodies: &crate::physics::bodies::Bodies,
         dt: f32,
         inverse_dt: f32,

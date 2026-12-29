@@ -27,10 +27,10 @@ unsafe fn copy_contact_data_to_prestep(
 ) {
     for i in 0..contact_count as isize {
         let source = &*source_contacts.offset(i);
-        let target = &mut *target_contacts.offset(i);
-        Vector3Wide::write_slot(source.offset_a, inner_index, &mut target.offset);
-        *GatherScatter::get_mut(&mut target.depth, inner_index) = source.penetration_depth;
-        Vector3Wide::write_slot(source.normal, inner_index, &mut target.normal);
+        let target = target_contacts.offset(i);
+        super::write_vector(&raw mut (*target).offset, inner_index, source.offset_a);
+        super::write_scalar(&raw mut (*target).depth, inner_index, source.penetration_depth);
+        super::write_vector(&raw mut (*target).normal, inner_index, source.normal);
     }
 }
 
@@ -76,27 +76,22 @@ macro_rules! impl_nonconvex_two_body_description {
                 _bundle_index: usize,
                 inner_index: usize,
             ) {
-                // Copy common two-body properties
-                Vector3Wide::write_slot(self.common.offset_b, inner_index, &mut prestep_bundle.offset_b);
-                unsafe {
-                    *GatherScatter::get_mut(&mut prestep_bundle.material_properties.friction_coefficient, inner_index) =
-                        self.common.friction_coefficient;
-                    *GatherScatter::get_mut(&mut prestep_bundle.material_properties.spring_settings.angular_frequency, inner_index) =
-                        self.common.spring_settings.angular_frequency;
-                    *GatherScatter::get_mut(&mut prestep_bundle.material_properties.spring_settings.twice_damping_ratio, inner_index) =
-                        self.common.spring_settings.twice_damping_ratio;
-                    *GatherScatter::get_mut(&mut prestep_bundle.material_properties.maximum_recovery_velocity, inner_index) =
-                        self.common.maximum_recovery_velocity;
-                }
-                // Copy per-contact data
-                unsafe {
-                    copy_contact_data_to_prestep(
-                        $count,
-                        inner_index,
-                        &self.contact0 as *const NonconvexConstraintContactData,
-                        &mut prestep_bundle.contact0 as *mut NonconvexContactPrestepData,
-                    );
-                }
+                // SAFETY: The caller lends the complete bundle for this write.
+                unsafe { self.write_lane(prestep_bundle, inner_index) }
+            }
+
+            /// The caller owns this lane of a live, correctly typed prestep bundle.
+            #[inline(always)]
+            pub(crate) unsafe fn write_lane(&self, bundle: *mut $prestep, lane: usize) {
+                super::write_vector(&raw mut (*bundle).offset_b, lane, self.common.offset_b);
+                let material = &raw mut (*bundle).material_properties;
+                super::write_scalar(&raw mut (*material).friction_coefficient, lane, self.common.friction_coefficient);
+                super::write_scalar(&raw mut (*material).spring_settings.angular_frequency, lane, self.common.spring_settings.angular_frequency);
+                super::write_scalar(&raw mut (*material).spring_settings.twice_damping_ratio, lane, self.common.spring_settings.twice_damping_ratio);
+                super::write_scalar(&raw mut (*material).maximum_recovery_velocity, lane, self.common.maximum_recovery_velocity);
+                copy_contact_data_to_prestep(
+                    $count, lane, &raw const self.contact0, &raw mut (*bundle).contact0,
+                );
             }
 
             /// Reads a scalar description from a SIMD-width prestep data bundle.
@@ -194,26 +189,21 @@ macro_rules! impl_nonconvex_one_body_description {
                 _bundle_index: usize,
                 inner_index: usize,
             ) {
-                // Copy common one-body properties (no offsetB)
-                unsafe {
-                    *GatherScatter::get_mut(&mut prestep_bundle.material_properties.friction_coefficient, inner_index) =
-                        self.common.friction_coefficient;
-                    *GatherScatter::get_mut(&mut prestep_bundle.material_properties.spring_settings.angular_frequency, inner_index) =
-                        self.common.spring_settings.angular_frequency;
-                    *GatherScatter::get_mut(&mut prestep_bundle.material_properties.spring_settings.twice_damping_ratio, inner_index) =
-                        self.common.spring_settings.twice_damping_ratio;
-                    *GatherScatter::get_mut(&mut prestep_bundle.material_properties.maximum_recovery_velocity, inner_index) =
-                        self.common.maximum_recovery_velocity;
-                }
-                // Copy per-contact data
-                unsafe {
-                    copy_contact_data_to_prestep(
-                        $count,
-                        inner_index,
-                        &self.contact0 as *const NonconvexConstraintContactData,
-                        &mut prestep_bundle.contact0 as *mut NonconvexContactPrestepData,
-                    );
-                }
+                // SAFETY: The caller lends the complete bundle for this write.
+                unsafe { self.write_lane(prestep_bundle, inner_index) }
+            }
+
+            /// The caller owns this lane of a live, correctly typed prestep bundle.
+            #[inline(always)]
+            pub(crate) unsafe fn write_lane(&self, bundle: *mut $prestep, lane: usize) {
+                let material = &raw mut (*bundle).material_properties;
+                super::write_scalar(&raw mut (*material).friction_coefficient, lane, self.common.friction_coefficient);
+                super::write_scalar(&raw mut (*material).spring_settings.angular_frequency, lane, self.common.spring_settings.angular_frequency);
+                super::write_scalar(&raw mut (*material).spring_settings.twice_damping_ratio, lane, self.common.spring_settings.twice_damping_ratio);
+                super::write_scalar(&raw mut (*material).maximum_recovery_velocity, lane, self.common.maximum_recovery_velocity);
+                copy_contact_data_to_prestep(
+                    $count, lane, &raw const self.contact0, &raw mut (*bundle).contact0,
+                );
             }
 
             /// Reads a scalar description from a SIMD-width prestep data bundle.

@@ -448,21 +448,21 @@ impl PairCache {
 
     /// Adds a new pair via a worker. Returns the change index.
     #[inline(always)]
-    pub(crate) fn add(
-        &mut self,
+    pub(crate) unsafe fn add(
+        &self,
         worker_index: i32,
         pair: CollidablePair,
         constraint_cache: &ConstraintCache,
     ) -> PairCacheChangeIndex {
         // Note that we do not have to set any freshness bytes here; using this path means there exists no previous overlap to remove anyway.
         let pool = if let Some(dispatcher) = self.cached_dispatcher {
-            unsafe { &mut *(&*dispatcher).worker_pool_ptr(worker_index) }
+            &mut *(&*dispatcher).worker_pool_ptr(worker_index)
         } else {
-            unsafe { &mut *self.pool }
+            &mut *self.pool
         };
-        let index = unsafe {
-            (*self.worker_pending_changes.get_mut(worker_index)).add(pool, pair, constraint_cache)
-        };
+        // The dispatcher assigns one pending list and pool per worker.
+        let pending = self.worker_pending_changes.get_ptr(worker_index).cast_mut();
+        let index = (*pending).add(pool, pair, constraint_cache);
         PairCacheChangeIndex {
             worker_index,
             index,
@@ -471,16 +471,15 @@ impl PairCache {
 
     /// Updates an existing pair in the mapping. Returns the change index.
     #[inline(always)]
-    pub(crate) fn update(
-        &mut self,
+    pub(crate) unsafe fn update(
+        &self,
         pair_index: i32,
         cache: &ConstraintCache,
     ) -> PairCacheChangeIndex {
         // We're updating an existing pair, so we should prevent this pair from being removed.
-        unsafe {
-            *self.pair_freshness.get_mut(pair_index) = 0xFF;
-            *self.mapping.values.get_mut(pair_index) = *cache;
-        }
+        // Each existing pair is updated by exactly one overlap job.
+        *self.pair_freshness.get_ptr(pair_index).cast_mut() = 0xFF;
+        *self.mapping.values.get_ptr(pair_index).cast_mut() = *cache;
         PairCacheChangeIndex {
             worker_index: -1,
             index: pair_index,
@@ -553,10 +552,9 @@ impl PairCache {
         &mut self,
         builder: &mut SleepingSetBuilder,
         set_index: i32,
-        solver: &Solver,
+        constraint_set: &crate::physics::constraint_set::ConstraintSet,
     ) {
         let pool_ref = unsafe { &mut *self.pool };
-        let constraint_set = unsafe { solver.sets.get(set_index) };
         for batch_index in 0..constraint_set.batches.count {
             let batch = unsafe { constraint_set.batches.get(batch_index) };
             for type_batch_index in 0..batch.type_batches.count {

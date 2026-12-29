@@ -132,12 +132,11 @@ impl FreshnessChecker {
         worker_index: i32,
         pair_index: i32,
     ) {
-        let pair_cache = &mut *pair_cache;
-        let constraint_remover = &mut *constraint_remover;
+        let pair_cache = &*pair_cache;
 
         // Note: we grab the *old* handle, because the current frame's constraint caches do not contain this pair.
         let constraint_handle = pair_cache.get_old_constraint_handle(pair_index);
-        constraint_remover.enqueue_removal(worker_index, constraint_handle);
+        ConstraintRemover::enqueue_removal_job(constraint_remover, worker_index, constraint_handle);
 
         // The pool that the list came from. With one thread that is the main pool, even if there is a
         // dispatcher.
@@ -148,7 +147,8 @@ impl FreshnessChecker {
             pair_cache.pool
         };
 
-        let pending_changes = &mut pair_cache.worker_pending_changes[worker_index as usize];
+        // This worker alone appends to its list. The buffer stays fixed throughout preflush.
+        let pending_changes = &mut *pair_cache.worker_pending_changes.get_ptr(worker_index).cast_mut();
         let key = unsafe { *pair_cache.mapping.keys.get(pair_index) };
         let pool_ref = unsafe { &mut *pool };
         pending_changes.pending_removes.add(key, pool_ref);

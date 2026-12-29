@@ -99,10 +99,6 @@ impl BatchCompressor {
         unsafe { &*self.solver }
     }
 
-    fn solver_mut(&self) -> &mut Solver {
-        unsafe { &mut *self.solver }
-    }
-
     fn bodies(&self) -> &Bodies {
         unsafe { &*self.bodies }
     }
@@ -211,7 +207,7 @@ impl BatchCompressor {
 
     #[inline(always)]
     unsafe fn apply_compression(&self, source_batch_index: i32, compression: &Compression) {
-        let solver = self.solver_mut();
+        let solver = self.solver();
         let location = *solver
             .handle_to_constraint
             .get(compression.constraint_handle.0);
@@ -394,7 +390,7 @@ impl BatchCompressor {
                 }
                 // Sort by constraint handle for determinism.
                 let slice = std::slice::from_raw_parts_mut(
-                    sorted.span.get_mut(0) as *mut (u16, u16, ConstraintHandle),
+                    sorted.span.as_mut_ptr(),
                     sorted.count as usize,
                 );
                 slice.sort_unstable_by_key(|&(_, _, h)| h.0);

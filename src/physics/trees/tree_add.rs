@@ -57,6 +57,16 @@ impl Tree {
             self.resize(pool, self.leaf_count + 1);
         }
 
+        self.insert_leaf::<TShouldRotate>(bounds)
+    }
+
+    /// The island sleeper reserves all required leaves before dispatch.
+    pub(crate) unsafe fn add_preallocated(&mut self, bounds: BoundingBox) -> i32 {
+        debug_assert!(self.leaf_count < self.leaves.len());
+        self.insert_leaf::<InsertShouldRotateBottomUp>(bounds)
+    }
+
+    fn insert_leaf<TShouldRotate: InsertionRotation>(&mut self, bounds: BoundingBox) -> i32 {
         if self.leaf_count < 2 {
             // The root is partial.
             unsafe {

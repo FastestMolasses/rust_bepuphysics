@@ -711,8 +711,11 @@ impl Bodies {
             &mut moved_body_handle,
         );
         if body_moved {
+            // SAFETY: Body compaction owns active constraint references and
+            // fallback tracking. Sleeping workers only read inactive batches.
             unsafe {
-                (*self.solver).update_for_body_memory_move(
+                Solver::update_for_body_memory_move(
+                    self.solver,
                     self,
                     moved_body_index,
                     active_body_index,
@@ -763,9 +766,18 @@ impl Bodies {
     fn remove_collidable_from_broad_phase(&mut self, active_body_index: i32) {
         let collidable = self.sets.get(0).collidables.get(active_body_index);
         let removed_broad_phase_index = collidable.broad_phase_index;
-        let broad_phase = unsafe { &mut *self.broad_phase };
+        let broad_phase = self.broad_phase;
         let mut moved_leaf = CollidableReference::default();
-        if broad_phase.remove_active_at(removed_broad_phase_index, &mut moved_leaf) {
+        // SAFETY: Body removal owns the active tree and leaves. The sleeper may
+        // insert into the disjoint static tree on another worker.
+        if unsafe {
+            BroadPhase::remove_at(
+                removed_broad_phase_index,
+                &mut (*broad_phase).active_tree,
+                &mut (*broad_phase).active_leaves,
+                &mut moved_leaf,
+            )
+        } {
             // Whatever takes the body's place in the broad phase is also an active body.
             debug_assert!(moved_leaf.mobility() != CollidableMobility::Static);
             self.update_collidable_broad_phase_index(

@@ -180,10 +180,11 @@ impl BoundingBoxBatcher {
         let batch = self.batches.get(shape_batch.type_id());
         let shape_indices = &batch.shape_indices;
         let continuations = &batch.continuations;
-        let bodies = &mut *self.bodies;
-        let active_set = bodies.active_set_mut();
+        // Prediction partitions bodies by bundle. Only the current body's collidable
+        // and leaf bounds are writable; the set and tree descriptors are shared.
+        let active_set = (*self.bodies).active_set();
         let dt_wide = Vector::<f32>::splat(self.dt);
-        let broad_phase = &mut *self.broad_phase;
+        let broad_phase = &*self.broad_phase;
 
         let mut minimum_margin_span = [0.0f32; VECTOR_WIDTH];
         let mut maximum_margin_span = [0.0f32; VECTOR_WIDTH];
@@ -302,7 +303,7 @@ impl BoundingBoxBatcher {
             // Scatter results back per-body.
             for inner_index in 0..count_in_bundle {
                 let continuation = *continuations.get(bundle_start_index + inner_index);
-                let collidable = active_set.collidables.get_mut(continuation.body_index());
+                let collidable = &mut *active_set.collidables.get_ptr(continuation.body_index()).cast_mut();
                 let (min_ptr, max_ptr) =
                     broad_phase.get_active_bounds_pointers(collidable.broad_phase_index);
 
@@ -362,16 +363,17 @@ impl BoundingBoxBatcher {
             + 'static,
     {
         let batch = self.batches.get(shape_batch.type_id());
-        let bodies = &mut *self.bodies;
-        let active_set = bodies.active_set_mut();
-        let broad_phase = &mut *self.broad_phase;
+        // Prediction partitions bodies by bundle. Only the current body's collidable
+        // and leaf bounds are writable; the set and tree descriptors are shared.
+        let active_set = (*self.bodies).active_set();
+        let broad_phase = &*self.broad_phase;
 
         for i in 0..batch.count {
             let shape_index = *batch.shape_indices.get(i);
             let motion_state = batch.motion_states.get(i);
             let continuation = *batch.continuations.get(i);
             let body_index = continuation.body_index();
-            let collidable = active_set.collidables.get_mut(body_index);
+            let collidable = &mut *active_set.collidables.get_ptr(body_index).cast_mut();
 
             let shape = shape_batch.get(shape_index as usize);
             let mut min = Vec3::ZERO;
@@ -441,15 +443,16 @@ impl BoundingBoxBatcher {
     {
         let batcher_ptr = self as *mut BoundingBoxBatcher;
         let batch = self.batches.get(shape_batch.type_id());
-        let bodies = &mut *self.bodies;
-        let active_set = bodies.active_set_mut();
-        let broad_phase = &mut *self.broad_phase;
+        // Prediction partitions bodies by bundle. Only the current body's collidable
+        // and leaf bounds are writable; the set and tree descriptors are shared.
+        let active_set = (*self.bodies).active_set();
+        let broad_phase = &*self.broad_phase;
 
         for i in 0..batch.count {
             let shape_index = *batch.shape_indices.get(i);
             let body_index = batch.continuations.get(i).body_index();
             let motion_state = *batch.motion_states.get(i);
-            let collidable = active_set.collidables.get_mut(body_index);
+            let collidable = &mut *active_set.collidables.get_ptr(body_index).cast_mut();
 
             // Initialize bounds to empty and speculative margin to 0 — children will merge into these.
             collidable.speculative_margin = 0.0;

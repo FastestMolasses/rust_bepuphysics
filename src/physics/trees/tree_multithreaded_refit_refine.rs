@@ -450,7 +450,9 @@ impl RefitAndRefineMultithreadedContext {
         thread_pool: &mut BufferPool,
         refine_index: i32,
     ) {
-        let tree = &mut *self.tree;
+        // Refinement changes only the assigned treelet in the backing buffers.
+        // Keep mutable access to the buffer descriptors local to this job.
+        let mut tree = *self.tree;
         tree.binned_refine(
             self.refinement_targets[refine_index],
             subtree_references,
@@ -479,7 +481,7 @@ impl RefitAndRefineMultithreadedContext {
         let mut treelet_internal_nodes =
             QuickList::<i32>::with_capacity(subtree_count_estimate, &mut *thread_pool);
 
-        let tree = &mut *self.tree;
+        let tree = &*self.tree;
         let (mut buffer, mut resources) =
             tree.create_binned_resources(&mut *thread_pool, self.maximum_subtrees);
 

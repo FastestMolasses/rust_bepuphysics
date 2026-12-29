@@ -395,8 +395,10 @@ impl BroadPhase {
 
     /// Worker function for multi-threaded refit-and-mark phase.
     fn execute_refit_and_mark_worker(worker_index: i32, dispatcher: &dyn IThreadDispatcher) {
+        // SAFETY: Dispatch keeps both contexts fixed until join. The atomic counter
+        // assigns each job once and the dispatcher supplies a private worker pool.
         unsafe {
-            let bp = &mut *(dispatcher.unmanaged_context() as *mut BroadPhase);
+            let bp = &*(dispatcher.unmanaged_context() as *const BroadPhase);
             let thread_pool = dispatcher.worker_pool_ptr(worker_index);
             loop {
                 let job_index = AtomicI32::from_ptr(bp.remaining_job_count.get())
@@ -426,8 +428,10 @@ impl BroadPhase {
 
     /// Worker function for multi-threaded refine phase.
     fn execute_refine_worker(worker_index: i32, dispatcher: &dyn IThreadDispatcher) {
+        // SAFETY: Dispatch keeps both contexts fixed until join. The atomic counter
+        // assigns each job once and the dispatcher supplies a private worker pool.
         unsafe {
-            let bp = &mut *(dispatcher.unmanaged_context() as *mut BroadPhase);
+            let bp = &*(dispatcher.unmanaged_context() as *const BroadPhase);
             let thread_pool = dispatcher.worker_pool_ptr(worker_index);
             let max_subtrees = bp
                 .active_refine_context

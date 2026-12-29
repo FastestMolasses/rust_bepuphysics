@@ -145,7 +145,7 @@ pub struct Solver {
     pub handle_to_constraint: Buffer<ConstraintLocation>,
 
     /// Gets the maximum number of solver batches to allow before resorting to a fallback solver.
-    fallback_batch_threshold: i32,
+    pub(crate) fallback_batch_threshold: i32,
 
     /// Lock used to add to the constrained kinematic handles from multiple threads, if necessary.
     // Note: C# uses System.Threading.SpinLock; here we use a simple bool-based spinlock
@@ -509,14 +509,18 @@ impl Solver {
         &mut self,
         handle: ConstraintHandle,
     ) -> ConstraintReference {
+        self.lookup_constraint(handle)
+    }
+
+    /// Lookup does not change batch metadata. During overlap dispatch, only the
+    /// assigned pair's lane may be written through the returned pointer.
+    #[inline(always)]
+    pub(crate) unsafe fn lookup_constraint(&self, handle: ConstraintHandle) -> ConstraintReference {
         debug_assert!(self.constraint_exists(handle));
         let location = *self.handle_to_constraint.get(handle.0);
-        let type_batch_ptr = self
-            .sets
-            .get_mut(location.set_index)
-            .batches
-            .get_mut(location.batch_index)
-            .get_type_batch_pointer(location.type_id);
+        let batch = self.sets.get(location.set_index).batches.get(location.batch_index);
+        let index = *batch.type_index_to_type_batch_index.get(location.type_id);
+        let type_batch_ptr = batch.type_batches.span.get_ptr(index).cast_mut();
         ConstraintReference::new(type_batch_ptr, location.index_in_type_batch)
     }
 
@@ -525,13 +529,12 @@ impl Solver {
     ///
     /// The awakener may be adding handles at the same time. A missed handle only makes the answer too
     /// low, and `try_allocate_in_batch` checks again and moves up, so the final batch is the same.
-    pub(crate) fn find_candidate_batch_with_handles(&self, dynamic_handles: &[i32]) -> i32 {
-        let (sync_count, _fallback_exists) = self.get_synchronized_batch_count();
+    pub(crate) fn find_candidate_batch_with_handles(handles_by_batch: &QuickList<IndexSet>, sync_count: i32, dynamic_handles: &[i32]) -> i32 {
         if dynamic_handles.len() == 2 {
             let a = dynamic_handles[0];
             let b = dynamic_handles[1];
             for batch_index in 0..sync_count {
-                let handles = &self.batch_referenced_handles.get(batch_index);
+                let handles = &handles_by_batch.get(batch_index);
                 if !handles.contains_concurrent(a) && !handles.contains_concurrent(b) {
                     return batch_index;
                 }
@@ -539,8 +542,7 @@ impl Solver {
         } else if dynamic_handles.len() == 1 {
             let handle = dynamic_handles[0];
             for batch_index in 0..sync_count {
-                if !self
-                    .batch_referenced_handles
+                if !handles_by_batch
                     .get(batch_index)
                     .contains_concurrent(handle)
                 {
@@ -549,7 +551,7 @@ impl Solver {
             }
         } else {
             for batch_index in 0..sync_count {
-                let handles = &self.batch_referenced_handles.get(batch_index);
+                let handles = &handles_by_batch.get(batch_index);
                 let mut fits = true;
                 for &h in dynamic_handles {
                     if handles.contains_concurrent(h) {
@@ -568,12 +570,12 @@ impl Solver {
     /// Finds a candidate batch for a constraint associated with a collidable pair.
     /// Extracts dynamic body handles from the pair's collidable references and delegates
     /// to find_candidate_batch_with_handles.
-    pub(crate) fn find_candidate_batch(&self, pair: &CollidablePair) -> i32 {
+    pub(crate) fn find_candidate_batch(handles_by_batch: &QuickList<IndexSet>, sync_count: i32, pair: &CollidablePair) -> i32 {
         let a_is_dynamic = pair.a.mobility() == CollidableMobility::Dynamic;
         if a_is_dynamic && pair.b.mobility() == CollidableMobility::Dynamic {
             // Both collidables are dynamic.
             let handles = [pair.a.body_handle().0, pair.b.body_handle().0];
-            self.find_candidate_batch_with_handles(&handles)
+            Self::find_candidate_batch_with_handles(handles_by_batch, sync_count, &handles)
         } else {
             // Only one collidable is dynamic. Statics and kinematics will not block batch containment.
             debug_assert!(
@@ -585,7 +587,7 @@ impl Solver {
             } else {
                 pair.b.body_handle().0
             };
-            self.find_candidate_batch_with_handles(&[dynamic_handle])
+            Self::find_candidate_batch_with_handles(handles_by_batch, sync_count, &[dynamic_handle])
         }
     }
 
@@ -1258,7 +1260,8 @@ impl Solver {
             let mut ids_buf = [0i32; 3];
             let ids_buffer = Buffer::new(ids_buf.as_mut_ptr(), 3, -1);
             let mut allocation_ids_to_free = QuickList::<i32>::new(ids_buffer);
-            (*self_ptr).try_remove_dynamic_body_from_fallback(
+            Self::try_remove_dynamic_body_from_fallback(
+                self_ptr,
                 body_handle,
                 body_index,
                 &mut allocation_ids_to_free,
@@ -1284,19 +1287,18 @@ impl Solver {
 
     /// Tries to remove a dynamic body from the fallback batch tracking.
     pub(crate) unsafe fn try_remove_dynamic_body_from_fallback(
-        &mut self,
+        solver: *mut Self,
         body_handle: BodyHandle,
         body_index: i32,
         allocation_ids_to_free: &mut QuickList<i32>,
     ) {
-        if self
-            .active_set_mut()
+        if (*(*solver).sets.get_ptr(0).cast_mut())
             .sequential_fallback
             .try_remove_dynamic_body_from_tracking(body_index, allocation_ids_to_free)
         {
-            self.batch_referenced_handles
-                .get_mut(self.fallback_batch_threshold)
-                .unset(body_handle.0);
+            let fallback = (*solver).batch_referenced_handles.span
+                .get_ptr((*solver).fallback_batch_threshold).cast_mut();
+            (*fallback).unset(body_handle.0);
         }
     }
 
@@ -1449,29 +1451,29 @@ impl Solver {
 
     /// Changes the body references of all constraints associated with a body in response to its movement into a new slot.
     pub(crate) unsafe fn update_for_body_memory_move(
-        &mut self,
+        self_ptr: *mut Self,
         bodies: &Bodies,
         original_body_index: i32,
         new_body_location: i32,
     ) {
-        if self.update_constraints_for_body_memory_move(
+        if Self::update_constraints_for_body_memory_move(
+            self_ptr,
             bodies,
             original_body_index,
             new_body_location,
         ) {
-            self.active_set_mut()
+            (*(*self_ptr).sets.get_ptr(0).cast_mut())
                 .sequential_fallback
                 .update_for_dynamic_body_memory_move(original_body_index, new_body_location);
         }
     }
 
     unsafe fn update_constraints_for_body_memory_move(
-        &mut self,
+        self_ptr: *mut Self,
         bodies: &Bodies,
         original_index: i32,
         new_index: i32,
     ) -> bool {
-        let self_ptr = self as *mut Self;
         let list = bodies.active_set().constraints.get(original_index);
         let mut body_should_be_present_in_fallback = false;
         for i in 0..list.count {
@@ -1484,10 +1486,9 @@ impl Solver {
                 .unwrap();
             let batch = (*self_ptr)
                 .sets
-                .get_mut(0)
-                .batches
-                .get_mut(constraint_location.batch_index);
-            let type_batch = batch.get_type_batch_mut(constraint_location.type_id);
+                .get(0)
+                .batches.span.get_ptr(constraint_location.batch_index).cast_mut();
+            let type_batch = (*batch).get_type_batch_mut(constraint_location.type_id);
             let body_is_kinematic = type_proc.inner().update_for_body_memory_move(
                 type_batch,
                 constraint_location.index_in_type_batch,
@@ -2150,7 +2151,7 @@ impl Default for SubstepMultithreadingContext {
 /// Trait for stage function dispatch in the MT solver.
 /// Each stage function knows how to execute a specific work block type.
 pub(crate) trait ISolverStageFunction {
-    unsafe fn execute(&self, solver: *mut Solver, block_index: i32, worker_index: i32);
+    unsafe fn execute(&self, solver: *const Solver, block_index: i32, worker_index: i32);
 }
 
 /// Warm start stage: applies accumulated impulses to body velocities.
@@ -2158,20 +2159,20 @@ pub(crate) struct WarmStartStageFunction {
     pub dt: f32,
     pub inverse_dt: f32,
     pub substep_index: i32,
-    pub solver: *mut Solver,
+    pub solver: *const Solver,
 }
 
 impl ISolverStageFunction for WarmStartStageFunction {
     #[inline(always)]
-    unsafe fn execute(&self, solver: *mut Solver, block_index: i32, worker_index: i32) {
+    unsafe fn execute(&self, solver: *const Solver, block_index: i32, worker_index: i32) {
         let ctx = &(*self.solver).substep_context;
         let block = ctx.constraint_blocks.get(block_index);
-        let active_set = (*solver).sets.get_mut(0);
+        let active_set = (*solver).sets.get(0);
         let type_batch = active_set
             .batches
-            .get_mut(block.batch_index)
+            .get(block.batch_index)
             .type_batches
-            .get_mut(block.type_batch_index);
+            .get(block.type_batch_index);
         let type_id = type_batch.type_id;
         let processor = (&(*solver).type_processors)[type_id as usize]
             .as_ref()
@@ -2196,20 +2197,20 @@ impl ISolverStageFunction for WarmStartStageFunction {
 pub(crate) struct SolveStageFunction {
     pub dt: f32,
     pub inverse_dt: f32,
-    pub solver: *mut Solver,
+    pub solver: *const Solver,
 }
 
 impl ISolverStageFunction for SolveStageFunction {
     #[inline(always)]
-    unsafe fn execute(&self, solver: *mut Solver, block_index: i32, worker_index: i32) {
+    unsafe fn execute(&self, solver: *const Solver, block_index: i32, worker_index: i32) {
         let ctx = &(*self.solver).substep_context;
         let block = ctx.constraint_blocks.get(block_index);
-        let active_set = (*solver).sets.get_mut(0);
+        let active_set = (*solver).sets.get(0);
         let type_batch = active_set
             .batches
-            .get_mut(block.batch_index)
+            .get(block.batch_index)
             .type_batches
-            .get_mut(block.type_batch_index);
+            .get(block.type_batch_index);
         let type_id = type_batch.type_id;
         let processor = (&(*solver).type_processors)[type_id as usize]
             .as_ref()
@@ -2231,20 +2232,20 @@ impl ISolverStageFunction for SolveStageFunction {
 pub(crate) struct IncrementalUpdateStageFunction {
     pub dt: f32,
     pub inverse_dt: f32,
-    pub solver: *mut Solver,
+    pub solver: *const Solver,
 }
 
 impl ISolverStageFunction for IncrementalUpdateStageFunction {
     #[inline(always)]
-    unsafe fn execute(&self, solver: *mut Solver, block_index: i32, worker_index: i32) {
+    unsafe fn execute(&self, solver: *const Solver, block_index: i32, worker_index: i32) {
         let ctx = &(*self.solver).substep_context;
         let block = ctx.incremental_update_blocks.get(block_index);
-        let active_set = (*solver).sets.get_mut(0);
+        let active_set = (*solver).sets.get(0);
         let type_batch = active_set
             .batches
-            .get_mut(block.batch_index)
+            .get(block.batch_index)
             .type_batches
-            .get_mut(block.type_batch_index);
+            .get(block.type_batch_index);
         let type_id = type_batch.type_id;
         let processor = (&(*solver).type_processors)[type_id as usize]
             .as_ref()
@@ -2269,12 +2270,12 @@ pub(crate) struct IntegrateConstrainedKinematicsStageFunction {
     #[allow(dead_code)]
     pub inverse_dt: f32,
     pub substep_index: i32,
-    pub solver: *mut Solver,
+    pub solver: *const Solver,
 }
 
 impl ISolverStageFunction for IntegrateConstrainedKinematicsStageFunction {
     #[inline(always)]
-    unsafe fn execute(&self, solver: *mut Solver, block_index: i32, worker_index: i32) {
+    unsafe fn execute(&self, solver: *const Solver, block_index: i32, worker_index: i32) {
         let ctx = &(*self.solver).substep_context;
         let block = ctx.kinematic_integration_blocks.get(block_index);
         let handles = &(*solver).constrained_kinematic_handles;
@@ -2366,7 +2367,7 @@ impl Solver {
         type_batch_index: i32,
         start_bundle: i32,
         end_bundle: i32,
-        type_batch: &mut crate::physics::constraints::type_batch::TypeBatch,
+        type_batch: &crate::physics::constraints::type_batch::TypeBatch,
         type_processor: &dyn crate::physics::constraints::type_processor::ITypeProcessor,
         allow_pose_integration: bool,
         dt: f32,
@@ -2547,7 +2548,7 @@ impl Solver {
         if worker_start == -1 {
             return;
         }
-        let self_ptr = self as *const Self as *mut Self;
+        let self_ptr = self as *const Self;
         let mut work_block_index = worker_start;
         let mut locally_completed_count = 0i32;
 
@@ -2631,7 +2632,7 @@ impl Solver {
             return;
         }
 
-        let self_ptr = self as *const Self as *mut Self;
+        let self_ptr = self as *const Self;
         let ctx = &(*self_ptr).substep_context;
 
         if available_blocks_count == 1 {
@@ -2672,10 +2673,10 @@ impl Solver {
 
     /// The SolveWorker dispatch function for multithreaded solving.
     /// Worker 0 is the main orchestrator; other workers spin-wait and execute dispatched stages.
-    unsafe fn solve_worker(&mut self, worker_index: i32) {
+    unsafe fn solve_worker(&self, worker_index: i32) {
         use std::sync::atomic::{AtomicI32, Ordering};
 
-        let self_ptr = self as *mut Self;
+        let self_ptr = self as *const Self;
         let ctx = &(*self_ptr).substep_context;
         let worker_count = ctx.worker_count;
 
@@ -2824,11 +2825,11 @@ impl Solver {
                 let (_sync_count, fallback_exists) = (*self_ptr).get_synchronized_batch_count();
                 if fallback_exists {
                     let fallback_batch_threshold = (*self_ptr).fallback_batch_threshold;
-                    let active_set = (*self_ptr).sets.get_mut(0);
-                    let batch = active_set.batches.get_mut(fallback_batch_threshold);
+                    let active_set = (*self_ptr).sets.get(0);
+                    let batch = active_set.batches.get(fallback_batch_threshold);
                     let allow_pose_integration = substep_index > 0;
                     for j in 0..batch.type_batches.count {
-                        let type_batch = batch.type_batches.get_mut(j);
+                        let type_batch = batch.type_batches.get(j);
                         let type_id = type_batch.type_id;
                         let bundle_count = type_batch.bundle_count() as i32;
                         let processor = (&(*self_ptr).type_processors)[type_id as usize]
@@ -2869,11 +2870,11 @@ impl Solver {
                     // Fallback solve (single-threaded).
                     if fallback_exists {
                         let fallback_batch_threshold = (*self_ptr).fallback_batch_threshold;
-                        let active_set = (*self_ptr).sets.get_mut(0);
-                        let batch = active_set.batches.get_mut(fallback_batch_threshold);
+                        let active_set = (*self_ptr).sets.get(0);
+                        let batch = active_set.batches.get(fallback_batch_threshold);
                         let bodies = &*(*self_ptr).bodies;
                         for j in 0..batch.type_batches.count {
-                            let type_batch = batch.type_batches.get_mut(j);
+                            let type_batch = batch.type_batches.get(j);
                             let type_id = type_batch.type_id;
                             let bundle_count = type_batch.bundle_count() as i32;
                             (&(*self_ptr).type_processors)[type_id as usize]
@@ -3292,7 +3293,9 @@ impl Solver {
             ) {
                 // The solver pointer is stored in the dispatcher's unmanaged context.
                 let ctx = _dispatcher.unmanaged_context();
-                let solver = ctx as *mut Solver;
+                let solver = ctx as *const Solver;
+                // SAFETY: Dispatch holds the context fixed. Claims and stage
+                // barriers partition the writable bundles and dynamic bodies.
                 unsafe {
                     (*solver).solve_worker(worker_index);
                 }

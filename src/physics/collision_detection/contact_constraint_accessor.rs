@@ -309,7 +309,7 @@ impl AccessorBase {
 
         let buffer_ptr = (*constraint_reference.type_batch_pointer)
             .accumulated_impulses
-            .as_mut_ptr();
+            .as_ptr().cast_mut();
         let stride = self.accumulated_impulse_bundle_stride_in_bytes as usize;
         let vector_size =
             std::mem::size_of::<f32>() * crate::utilities::vector::optimal_lanes::<f32>();
@@ -978,8 +978,8 @@ macro_rules! impl_convex_one_body_accessor {
                         description as *mut $desc as *mut ConstraintContactData,
                     );
                     description.copy_manifold_wide_properties(&manifold.normal, material);
-                    let narrow_phase = &mut *(narrow_phase_ptr as *mut NarrowPhaseGenericOpaque);
-                    narrow_phase.update_constraint_erased::<i32, $desc, $contact_impulses>(
+                    super::narrow_phase::NarrowPhaseUpdateConstraint::update_with::<i32, $desc, $contact_impulses>(
+                        narrow_phase_ptr,
                         worker_index,
                         *pair,
                         manifold_type_as_constraint_type,
@@ -987,6 +987,10 @@ macro_rules! impl_convex_one_body_accessor {
                         manifold.count,
                         &*description,
                         body_handle,
+                        |batch, bundle, lane| {
+                            let data = (*batch).prestep_data.as_ptr().cast_mut().cast::<$prestep>();
+                            description.write_lane(data.add(bundle), lane);
+                        },
                     );
                 } else {
                     // NonconvexContactManifold case (1 contact treated as convex)
@@ -1001,8 +1005,8 @@ macro_rules! impl_convex_one_body_accessor {
                         description.get_first_contact_mut() as *mut ConstraintContactData,
                     );
                     description.copy_manifold_wide_properties(&manifold.contact0.normal, material);
-                    let narrow_phase = &mut *(narrow_phase_ptr as *mut NarrowPhaseGenericOpaque);
-                    narrow_phase.update_constraint_erased::<i32, $desc, $contact_impulses>(
+                    super::narrow_phase::NarrowPhaseUpdateConstraint::update_with::<i32, $desc, $contact_impulses>(
+                        narrow_phase_ptr,
                         worker_index,
                         *pair,
                         manifold_type_as_constraint_type,
@@ -1010,6 +1014,10 @@ macro_rules! impl_convex_one_body_accessor {
                         manifold.count,
                         &*description,
                         body_handle,
+                        |batch, bundle, lane| {
+                            let data = (*batch).prestep_data.as_ptr().cast_mut().cast::<$prestep>();
+                            description.write_lane(data.add(bundle), lane);
+                        },
                     );
                 }
             }
@@ -1164,8 +1172,8 @@ macro_rules! impl_convex_two_body_accessor {
                         description as *mut $desc as *mut ConstraintContactData,
                     );
                     description.copy_manifold_wide_properties(&manifold.offset_b, &manifold.normal, material);
-                    let narrow_phase = &mut *(narrow_phase_ptr as *mut NarrowPhaseGenericOpaque);
-                    narrow_phase.update_constraint_erased::<TwoBodyHandles, $desc, $contact_impulses>(
+                    super::narrow_phase::NarrowPhaseUpdateConstraint::update_with::<TwoBodyHandles, $desc, $contact_impulses>(
+                        narrow_phase_ptr,
                         worker_index,
                         *pair,
                         manifold_type_as_constraint_type,
@@ -1173,6 +1181,10 @@ macro_rules! impl_convex_two_body_accessor {
                         manifold.count,
                         &*description,
                         body_handles,
+                        |batch, bundle, lane| {
+                            let data = (*batch).prestep_data.as_ptr().cast_mut().cast::<$prestep>();
+                            description.write_lane(data.add(bundle), lane);
+                        },
                     );
                 } else {
                     // NonconvexContactManifold case (1 contact treated as convex)
@@ -1187,8 +1199,8 @@ macro_rules! impl_convex_two_body_accessor {
                         description.get_first_contact_mut() as *mut ConstraintContactData,
                     );
                     description.copy_manifold_wide_properties(&manifold.offset_b, &manifold.contact0.normal, material);
-                    let narrow_phase = &mut *(narrow_phase_ptr as *mut NarrowPhaseGenericOpaque);
-                    narrow_phase.update_constraint_erased::<TwoBodyHandles, $desc, $contact_impulses>(
+                    super::narrow_phase::NarrowPhaseUpdateConstraint::update_with::<TwoBodyHandles, $desc, $contact_impulses>(
+                        narrow_phase_ptr,
                         worker_index,
                         *pair,
                         manifold_type_as_constraint_type,
@@ -1196,6 +1208,10 @@ macro_rules! impl_convex_two_body_accessor {
                         manifold.count,
                         &*description,
                         body_handles,
+                        |batch, bundle, lane| {
+                            let data = (*batch).prestep_data.as_ptr().cast_mut().cast::<$prestep>();
+                            description.write_lane(data.add(bundle), lane);
+                        },
                     );
                 }
             }
@@ -1378,8 +1394,8 @@ macro_rules! impl_nonconvex_one_body_accessor {
                     description.get_first_contact_mut() as *mut NonconvexConstraintContactData,
                 );
                 description.copy_manifold_wide_properties(material);
-                let narrow_phase = &mut *(narrow_phase_ptr as *mut NarrowPhaseGenericOpaque);
-                narrow_phase.update_constraint_erased::<i32, $desc, $contact_impulses>(
+                super::narrow_phase::NarrowPhaseUpdateConstraint::update_with::<i32, $desc, $contact_impulses>(
+                    narrow_phase_ptr,
                     worker_index,
                     *pair,
                     manifold_type_as_constraint_type,
@@ -1387,6 +1403,10 @@ macro_rules! impl_nonconvex_one_body_accessor {
                     manifold.count,
                     &*description,
                     body_handle,
+                    |batch, bundle, lane| {
+                        let data = (*batch).prestep_data.as_ptr().cast_mut().cast::<$prestep>();
+                        description.write_lane(data.add(bundle), lane);
+                    },
                 );
             }
         }
@@ -1572,8 +1592,8 @@ macro_rules! impl_nonconvex_two_body_accessor {
                     description.get_first_contact_mut() as *mut NonconvexConstraintContactData,
                 );
                 description.copy_manifold_wide_properties(&manifold.offset_b, material);
-                let narrow_phase = &mut *(narrow_phase_ptr as *mut NarrowPhaseGenericOpaque);
-                narrow_phase.update_constraint_erased::<TwoBodyHandles, $desc, $contact_impulses>(
+                super::narrow_phase::NarrowPhaseUpdateConstraint::update_with::<TwoBodyHandles, $desc, $contact_impulses>(
+                    narrow_phase_ptr,
                     worker_index,
                     *pair,
                     manifold_type_as_constraint_type,
@@ -1581,87 +1601,14 @@ macro_rules! impl_nonconvex_two_body_accessor {
                     manifold.count,
                     &*description,
                     body_handles,
+                    |batch, bundle, lane| {
+                        let data = (*batch).prestep_data.as_ptr().cast_mut().cast::<$prestep>();
+                        description.write_lane(data.add(bundle), lane);
+                    },
                 );
             }
         }
     };
-}
-
-// =============================================================================
-// Type-erased NarrowPhaseGeneric wrapper for calling update_constraint.
-//
-// The concrete accessors need to call `NarrowPhaseGeneric::update_constraint`,
-// but through a type-erased pointer (since TCallbacks is unknown at accessor time).
-// NarrowPhaseGeneric has identical memory layout regardless of TCallbacks,
-// so we use a dummy type for the cast. The update_constraint method only
-// accesses fields in the `base: NarrowPhase` portion anyway.
-// =============================================================================
-
-/// Opaque stand-in for NarrowPhaseGeneric<AnyCallbacks>.
-/// Has identical layout since TCallbacks doesn't affect NarrowPhase base fields
-/// used by update_constraint.
-#[repr(C)]
-struct NarrowPhaseGenericOpaque {
-    // We only access through the pointer cast back to the concrete generic type.
-    // This struct is never instantiated directly.
-    _opaque: [u8; 0],
-}
-
-impl NarrowPhaseGenericOpaque {
-    /// Calls update_constraint on the narrow phase through the type-erased pointer.
-    ///
-    /// # Safety
-    /// - `self` must actually point to a valid `NarrowPhaseGeneric<T>` for some T.
-    /// - The `update_constraint` method only accesses `base: NarrowPhase` fields
-    ///   which are layout-invariant across all `T`.
-    #[inline(always)]
-    unsafe fn update_constraint_erased<
-        TBodyHandles: Copy,
-        TDescription: Copy + IConstraintDescription,
-        TContactImpulses: Copy + Default,
-    >(
-        &mut self,
-        worker_index: i32,
-        pair: CollidablePair,
-        manifold_type_as_constraint_type: i32,
-        new_constraint_cache: &mut ConstraintCache,
-        new_contact_count: i32,
-        description: &TDescription,
-        body_handles: TBodyHandles,
-    ) {
-        // We need to cast to some concrete NarrowPhaseGeneric<T>.
-        // Since update_constraint only uses base NarrowPhase fields,
-        // any T works. We use a minimal dummy callbacks type.
-        // However, for correct compilation we need to go through the generic function.
-        // The actual callback type doesn't matter because update_constraint doesn't
-        // invoke callbacks - it just manipulates solver/pair_cache state.
-        //
-        // We use a helper function pointer approach: the narrow_phase.rs module
-        // provides update_constraint which is a method on NarrowPhaseGeneric<T>,
-        // but since T is erased here, we call it through a raw pointer offset
-        // to the base NarrowPhase and use the base's update_constraint implementation.
-        //
-        // Actually, update_constraint is defined on NarrowPhaseGeneric<T> but only
-        // accesses self.base fields. So we just cast to NarrowPhaseGeneric<DummyCallbacks>
-        // and call the method. Since it's monomorphized on TBodyHandles/TDescription/TContactImpulses
-        // (not on TCallbacks for the actual constraint update logic), this is safe.
-        use crate::physics::collision_detection::narrow_phase::NarrowPhaseUpdateConstraint;
-        let np = self as *mut Self as *mut u8;
-        NarrowPhaseUpdateConstraint::update_constraint::<
-            TBodyHandles,
-            TDescription,
-            TContactImpulses,
-        >(
-            np,
-            worker_index,
-            pair,
-            manifold_type_as_constraint_type,
-            new_constraint_cache,
-            new_contact_count,
-            description,
-            body_handles,
-        );
-    }
 }
 
 // =============================================================================
