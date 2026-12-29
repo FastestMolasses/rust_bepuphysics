@@ -10,7 +10,6 @@ use crate::utilities::matrix3x3_wide::Matrix3x3Wide;
 use crate::utilities::quaternion_wide::QuaternionWide;
 use crate::utilities::vector::{HwMinMax, Vector};
 use crate::utilities::vector3_wide::Vector3Wide;
-use std::mem::MaybeUninit;
 use std::simd::prelude::*;
 use std::simd::Select;
 use std::simd::StdFloat;
@@ -928,10 +927,10 @@ impl BoxPairTester {
             normal_b.z = should_negate_normal_b.select(-normal_b.z, normal_b.z);
 
             // Allocate candidate buffer (up to 8 candidates).
-            // SAFETY: uninitialized; add_candidate writes every index the reduction reads.
-            let mut candidate_buffer: [MaybeUninit<ManifoldCandidate>; 8] =
-                MaybeUninit::uninit().assume_init();
-            let candidates = candidate_buffer.as_mut_ptr() as *mut ManifoldCandidate;
+            // Each pair can contribute a different number of contacts. Reduction
+            // reads whole vectors before masking out missing candidates.
+            let mut storage = [ManifoldCandidate::default(); 8];
+            let candidates = storage.as_mut_ptr();
 
             // Face centers
             let face_center_a = Vector3Wide::scale(&normal_a, &half_span_az);

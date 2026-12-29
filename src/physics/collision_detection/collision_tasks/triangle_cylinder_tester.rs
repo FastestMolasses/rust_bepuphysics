@@ -17,7 +17,6 @@ use crate::utilities::quaternion_wide::QuaternionWide;
 use crate::utilities::vector::{HwMinMax, Vector};
 use crate::utilities::vector2_wide::Vector2Wide;
 use crate::utilities::vector3_wide::Vector3Wide;
-use std::mem::MaybeUninit;
 use std::simd::prelude::*;
 use std::simd::Select;
 
@@ -428,12 +427,10 @@ impl TriangleCylinderTester {
 
         if use_cap_i.simd_lt(zero_i).any() {
             // Cap-face manifold.
-            let mut candidates_buf: [MaybeUninit<ManifoldCandidate>; 10] =
-                MaybeUninit::uninit().assume_init();
-            for c in candidates_buf.iter_mut() {
-                c.write(ManifoldCandidate::default());
-            }
-            let candidates = candidates_buf.as_mut_ptr() as *mut ManifoldCandidate;
+            // Each pair can contribute a different number of contacts. Reduction
+            // reads whole vectors before masking out missing candidates.
+            let mut storage = [ManifoldCandidate::default(); 10];
+            let candidates = storage.as_mut_ptr();
             let mut candidate_count = zero_i;
 
             let inverse_local_normal_y = one_f / local_normal.y;
