@@ -373,10 +373,8 @@ impl PairCache {
             }
         }
 
-        if self.worker_pending_changes.len() > 1 {
-            let dispatcher = self
-                .cached_dispatcher
-                .expect("cached dispatcher must be set when multiple worker caches exist");
+        // The same choice as in `prepare`, so that every list goes back to the pool that it came from.
+        if let Some(dispatcher) = self.cached_dispatcher {
             for i in 0..self.worker_pending_changes.len() {
                 unsafe {
                     let worker_pool = &mut *(&*dispatcher).worker_pool_ptr(i);
