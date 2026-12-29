@@ -326,28 +326,28 @@ impl NonconvexReduction {
 
         if populated_child_manifolds > 1 {
             // Multiple contributing child manifolds — produce a nonconvex manifold.
-            let mut reduced_manifold = std::mem::MaybeUninit::<NonconvexContactManifold>::uninit();
-            (*reduced_manifold.as_mut_ptr()).count = 0;
+            // Returning the manifold by value also copies contacts beyond count.
+            let mut reduced_manifold = NonconvexContactManifold::default();
 
             if total_contact_count <= NonconvexContactManifold::MAXIMUM_CONTACT_COUNT {
                 // No reduction required; we can fit every contact.
                 for i in 0..self.child_count {
                     let child = self.children.get(i);
                     for j in 0..child.manifold.count {
-                        Self::add_contact(child, j, reduced_manifold.as_mut_ptr());
+                        Self::add_contact(child, j, &mut reduced_manifold);
                     }
                 }
             } else {
-                self.choose_most_distinct(reduced_manifold.as_mut_ptr(), pool);
+                self.choose_most_distinct(&mut reduced_manifold, pool);
             }
 
             // The manifold offsetB is the offset from shapeA origin to shapeB origin.
-            (*reduced_manifold.as_mut_ptr()).offset_b =
+            reduced_manifold.offset_b =
                 sample_child.manifold.offset_b - sample_child.offset_b + sample_child.offset_a;
 
             pool.return_buffer(&mut self.children);
 
-            FlushResult::Nonconvex(reduced_manifold.assume_init())
+            FlushResult::Nonconvex(reduced_manifold)
         } else {
             // Single or zero populated child manifolds — report convex directly.
             let mut result_manifold = sample_child.manifold;
