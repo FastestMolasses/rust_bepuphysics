@@ -30,11 +30,12 @@ impl GatherScatter {
     }
 
     /// Copies from one bundle lane to another. The bundle must be a contiguous block of Vector types.
+    /// Takes pointers because both lanes can be in the same bundle, and only these lanes need a value.
     #[inline(always)]
     pub unsafe fn copy_lane<T>(
-        source_bundle: &T,
+        source_bundle: *const T,
         source_inner_index: usize,
-        target_bundle: &mut T,
+        target_bundle: *mut T,
         target_inner_index: usize,
     ) where
         T: Copy,
@@ -42,8 +43,8 @@ impl GatherScatter {
         // Note the truncation. Currently used for some types that don't have a size evenly divisible by the Vector<int>.Count * sizeof(int).
         let size_in_ints = (mem::size_of::<T>() >> 2) & !BundleIndexing::vector_mask();
 
-        let source_base = (source_bundle as *const T as *const i32).add(source_inner_index);
-        let target_base = (target_bundle as *mut T as *mut i32).add(target_inner_index);
+        let source_base = source_bundle.cast::<i32>().add(source_inner_index);
+        let target_base = target_bundle.cast::<i32>().add(target_inner_index);
 
         // Copy a single int (one lane per vector). Stride by Vector<int>::LEN to reach the next vector's same lane.
         *target_base = *source_base;

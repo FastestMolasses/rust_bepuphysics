@@ -100,21 +100,21 @@ pub unsafe fn move_constraint<
     handles_to_constraints: &mut Buffer<ConstraintLocation>,
 ) {
     GatherScatter::copy_lane(
-        &*source_references_bundle,
+        source_references_bundle,
         source_inner,
-        &mut *target_references_bundle,
+        target_references_bundle,
         target_inner,
     );
     GatherScatter::copy_lane(
-        &*source_prestep_bundle,
+        source_prestep_bundle,
         source_inner,
-        &mut *target_prestep_bundle,
+        target_prestep_bundle,
         target_inner,
     );
     GatherScatter::copy_lane(
-        &*source_accumulated_bundle,
+        source_accumulated_bundle,
         source_inner,
-        &mut *target_accumulated_bundle,
+        target_accumulated_bundle,
         target_inner,
     );
     *target_index_to_handle = source_handle;
