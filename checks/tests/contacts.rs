@@ -258,3 +258,76 @@ fn two_workers() {
     }
     sim.dispose_and_check_pool();
 }
+
+fn surface_pair(mesh_floor: bool, mesh_body: bool) {
+    let mut sim = TestSim::with_config(Vec3::ZERO, SolveDescription::with_defaults(2, 1), 1.);
+    let make = |mesh: bool, moving: bool| {
+        // SAFETY: The test owns the registry and pool. Each shape takes
+        // ownership of one initialized buffer and outlives its collidable.
+        unsafe {
+            let pool = sim.simulation.buffer_pool;
+            let shapes = &mut *sim.simulation.shapes.cast::<Shapes>();
+            if mesh {
+                let mut triangles = (*pool).take::<Triangle>(1);
+                *triangles.get_mut(0) = if moving {
+                    // A downward facing triangle with one low corner.
+                    Triangle::new(
+                        Vec3::new(-0.4, 0.1, -0.3),
+                        Vec3::new(0., -0.2, 0.6),
+                        Vec3::new(0.4, 0.1, -0.3),
+                    )
+                } else {
+                    face()
+                };
+                shapes.add_mesh(&Mesh::new(triangles, Vec3::ONE, &mut *pool))
+            } else {
+                let mut children = (*pool).take::<CompoundChild>(1);
+                *children.get_mut(0) = CompoundChild::new(
+                    &RigidPose::new(Vec3::ZERO, Quat::IDENTITY),
+                    shapes.add(&Sphere::new(0.5)),
+                );
+                shapes.add_compound(&Compound::new(children))
+            }
+        }
+    };
+    let floor = make(mesh_floor, false);
+    let moving = make(mesh_body, true);
+    let height = (if mesh_floor { 0. } else { 0.5 }) + (if mesh_body { 0.2 } else { 0.5 });
+    let ball = sim.add_dynamic(&Sphere::new(0.5), Vec3::Y * (height - 0.02), 1.);
+    // SAFETY: Setup owns both collidables. The moving shape uses the sphere's
+    // inertia and starts slightly embedded in the upward facing surface.
+    let ground = unsafe {
+        (*sim.simulation.bodies).get_body_reference(ball).set_shape(moving);
+        (*sim.simulation.statics).add(&StaticDescription::with_discrete(
+            RigidPose::new(Vec3::ZERO, Quat::IDENTITY), floor,
+        ))
+    };
+    sim.step(DT);
+    let state = sim.body_state(ball);
+    assert!(state.is_finite() && state.linear.y > 0., "{state:?}");
+    // SAFETY: Remove both collidables before releasing their private shapes.
+    unsafe {
+        (*sim.simulation.bodies).remove(ball);
+        (*sim.simulation.statics).remove(ground);
+        for shape in [moving, floor] {
+            (*sim.simulation.shapes.cast::<Shapes>())
+                .remove_and_dispose(&shape, &mut *sim.simulation.buffer_pool);
+        }
+    }
+    sim.dispose_and_check_pool();
+}
+
+#[test]
+fn mesh_mesh() {
+    surface_pair(true, true);
+}
+
+#[test]
+fn mesh_compound() {
+    surface_pair(true, false);
+}
+
+#[test]
+fn compound_compound() {
+    surface_pair(false, false);
+}
