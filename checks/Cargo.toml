@@ -1,0 +1,24 @@
+# Runs the integration tests without the examples' dependencies, so that they build in seconds and
+# work under Miri and the sanitizers. A workspace of its own: `cd checks && cargo test`.
+[workspace]
+
+[package]
+name = "checks"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+glam = "0.32"
+rust_bepuphysics = { path = "..", default-features = false }
+
+[[test]]
+name = "stacking"
+path = "../tests/stacking.rs"
+
+[[test]]
+name = "single_body"
+path = "tests/single_body.rs"
+
+[profile.test]
+opt-level = 1
