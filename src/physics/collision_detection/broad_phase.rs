@@ -6,7 +6,6 @@ use crate::physics::collision_detection::ray_batchers::{
 };
 use crate::physics::trees::ray_batcher::{RayData as TreeRayData, TreeRay};
 use crate::physics::trees::tree::Tree;
-use crate::physics::trees::tree_multithreaded_refit_refine::RefitAndRefineMultithreadedContext;
 use crate::physics::trees::tree_ray_cast::IRayLeafTester;
 use crate::physics::trees::tree_sweep::ISweepLeafTester;
 use crate::utilities::bounding_box::BoundingBox;
@@ -16,9 +15,7 @@ use crate::utilities::memory::buffer_pool::BufferPool;
 use crate::utilities::task_scheduling::{Task, TaskStack};
 use crate::utilities::thread_dispatcher::IThreadDispatcher;
 use glam::Vec3;
-use std::cell::UnsafeCell;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicI32, Ordering};
 
 /// Returns the size and number of refinements to execute during the broad phase.
 pub type RefinementScheduler = fn(
@@ -152,11 +149,6 @@ pub struct BroadPhase {
     pub active_refinement_schedule: RefinementScheduler,
     /// Refinement schedule used for the static tree.
     pub static_refinement_schedule: RefinementScheduler,
-
-    // MT refit/refine contexts for the old Update() path.
-    active_refine_context: RefitAndRefineMultithreadedContext,
-    static_refine_context: RefitAndRefineMultithreadedContext,
-    remaining_job_count: UnsafeCell<i32>,
 }
 
 use crate::physics::trees::node::Node;
@@ -266,9 +258,6 @@ impl BroadPhase {
             active_subtree_refinement_start_index: 0,
             active_refinement_schedule: default_active_refinement_scheduler,
             static_refinement_schedule: default_static_refinement_scheduler,
-            active_refine_context: RefitAndRefineMultithreadedContext::new(),
-            static_refine_context: RefitAndRefineMultithreadedContext::new(),
-            remaining_job_count: UnsafeCell::new(0),
         }
     }
 
@@ -391,153 +380,6 @@ impl BroadPhase {
     #[inline(always)]
     pub fn update_static_bounds(&mut self, broad_phase_index: i32, min: Vec3, max: Vec3) {
         self.static_tree.update_bounds(broad_phase_index, min, max);
-    }
-
-    /// Worker function for multi-threaded refit-and-mark phase.
-    fn execute_refit_and_mark_worker(worker_index: i32, dispatcher: &dyn IThreadDispatcher) {
-        // SAFETY: Dispatch keeps both contexts fixed until join. The atomic counter
-        // assigns each job once and the dispatcher supplies a private worker pool.
-        unsafe {
-            let bp = &*(dispatcher.unmanaged_context() as *const BroadPhase);
-            let thread_pool = dispatcher.worker_pool_ptr(worker_index);
-            loop {
-                let job_index = AtomicI32::from_ptr(bp.remaining_job_count.get())
-                    .fetch_sub(1, Ordering::AcqRel)
-                    - 1;
-                if job_index < 0 {
-                    break;
-                }
-                let active_count = bp.active_refine_context.refit_nodes.count;
-                if job_index < active_count {
-                    bp.active_refine_context.execute_refit_and_mark_job(
-                        &mut *thread_pool,
-                        worker_index,
-                        job_index,
-                    );
-                } else {
-                    let static_index = job_index - active_count;
-                    bp.static_refine_context.execute_refit_and_mark_job(
-                        &mut *thread_pool,
-                        worker_index,
-                        static_index,
-                    );
-                }
-            }
-        }
-    }
-
-    /// Worker function for multi-threaded refine phase.
-    fn execute_refine_worker(worker_index: i32, dispatcher: &dyn IThreadDispatcher) {
-        // SAFETY: Dispatch keeps both contexts fixed until join. The atomic counter
-        // assigns each job once and the dispatcher supplies a private worker pool.
-        unsafe {
-            let bp = &*(dispatcher.unmanaged_context() as *const BroadPhase);
-            let thread_pool = dispatcher.worker_pool_ptr(worker_index);
-            let max_subtrees = bp
-                .active_refine_context
-                .maximum_subtrees
-                .max(bp.static_refine_context.maximum_subtrees);
-            let mut subtree_references =
-                crate::utilities::collections::quicklist::QuickList::with_capacity(
-                    max_subtrees,
-                    &mut *thread_pool,
-                );
-            let mut treelet_internal_nodes =
-                crate::utilities::collections::quicklist::QuickList::with_capacity(
-                    max_subtrees,
-                    &mut *thread_pool,
-                );
-            // Create binned resources using the active tree (both contexts share the same max_subtrees).
-            let (mut buffer, mut resources) = bp
-                .active_tree
-                .create_binned_resources(&mut *thread_pool, max_subtrees);
-            loop {
-                let job_index = AtomicI32::from_ptr(bp.remaining_job_count.get())
-                    .fetch_sub(1, Ordering::AcqRel)
-                    - 1;
-                if job_index < 0 {
-                    break;
-                }
-                let active_count = bp.active_refine_context.refinement_targets.count;
-                if job_index < active_count {
-                    bp.active_refine_context.execute_refine_job(
-                        &mut subtree_references,
-                        &mut treelet_internal_nodes,
-                        &mut resources,
-                        &mut *thread_pool,
-                        job_index,
-                    );
-                } else {
-                    let static_index = job_index - active_count;
-                    bp.static_refine_context.execute_refine_job(
-                        &mut subtree_references,
-                        &mut treelet_internal_nodes,
-                        &mut resources,
-                        &mut *thread_pool,
-                        static_index,
-                    );
-                }
-            }
-            subtree_references.dispose(&mut *thread_pool);
-            treelet_internal_nodes.dispose(&mut *thread_pool);
-            (&mut *thread_pool).return_buffer(&mut buffer);
-        }
-    }
-
-    /// Updates the broad phase trees (supports multi-threaded path via old RefitAndRefine pipeline).
-    pub fn update(&mut self, thread_dispatcher: Option<*mut dyn IThreadDispatcher>) {
-        if self.frame_index == i32::MAX {
-            self.frame_index = 0;
-        }
-        unsafe {
-            let pool = &mut *self.pool;
-            if let Some(td_ptr) = thread_dispatcher {
-                let td = &*td_ptr;
-                self.active_refine_context.create_refit_and_mark_jobs(
-                    &mut self.active_tree,
-                    pool,
-                    td,
-                );
-                self.static_refine_context.create_refit_and_mark_jobs(
-                    &mut self.static_tree,
-                    pool,
-                    td,
-                );
-                let active_refit = self.active_refine_context.refit_nodes.count;
-                let static_refit = self.static_refine_context.refit_nodes.count;
-                *self.remaining_job_count.get() = active_refit + static_refit;
-                let self_ptr = self as *mut BroadPhase as *mut ();
-                td.dispatch_workers(
-                    Self::execute_refit_and_mark_worker,
-                    active_refit + static_refit,
-                    self_ptr,
-                    None,
-                );
-                self.active_refine_context
-                    .create_refinement_jobs(pool, self.frame_index, 1.0);
-                self.static_refine_context
-                    .create_refinement_jobs(pool, self.frame_index, 1.0);
-                let active_refine = self.active_refine_context.refinement_targets.count;
-                let static_refine = self.static_refine_context.refinement_targets.count;
-                *self.remaining_job_count.get() = active_refine + static_refine;
-                td.dispatch_workers(
-                    Self::execute_refine_worker,
-                    active_refine + static_refine,
-                    self_ptr,
-                    None,
-                );
-                self.active_refine_context
-                    .clean_up_for_refit_and_refine(pool);
-                self.static_refine_context
-                    .clean_up_for_refit_and_refine(pool);
-            } else {
-                self.active_tree
-                    .refit_and_refine(pool, self.frame_index, 1.0);
-                self.static_tree
-                    .refit_and_refine(pool, self.frame_index, 1.0);
-            }
-        }
-        self.frame_index += 1;
     }
 
     /// Updates the broad phase trees using the Refine2/Refit2 pipeline with incremental refinement scheduling.

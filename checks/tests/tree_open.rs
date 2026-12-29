@@ -1,9 +1,6 @@
-//! Tree updates on several threads. Miri rejects `old_refit_and_refine`, which races. The others pass.
+//! Tree updates on several threads.
 use glam::Vec3;
-use rust_bepuphysics::physics::trees::{
-    node::NodeChild, tree::Tree,
-    tree_multithreaded_refit_refine::RefitAndRefineMultithreadedContext,
-};
+use rust_bepuphysics::physics::trees::{node::NodeChild, tree::Tree};
 use rust_bepuphysics::utilities::{
     memory::buffer_pool::BufferPool,
     thread_dispatcher::{IThreadDispatcher, ThreadDispatcher},
@@ -64,15 +61,6 @@ fn refit_with_cache_optimization() {
 #[test]
 fn refit() {
     run(|t, p, d| unsafe { t.refit2_mt(p, d) });
-}
-
-#[test]
-fn old_refit_and_refine() {
-    let mut context = RefitAndRefineMultithreadedContext::new();
-    let context = std::cell::RefCell::new(&mut context);
-    run(|t, p, d| unsafe {
-        context.borrow_mut().refit_and_refine(t, p, d, 0, 1.);
-    });
 }
 
 #[test]
