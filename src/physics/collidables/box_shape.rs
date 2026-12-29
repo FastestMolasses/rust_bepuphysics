@@ -94,7 +94,7 @@ impl IConvexShape for Box {
             + self.half_length * self.half_length)
             .sqrt();
         let min_half = self
-            .half_length
+            .half_width
             .hw_min(self.half_height.hw_min(self.half_length));
         *maximum_angular_expansion = *maximum_radius - min_half;
     }
@@ -266,7 +266,7 @@ impl IShapeWide<Box> for BoxWide {
             .sqrt();
         *maximum_angular_expansion = *maximum_radius
             - self
-                .half_length
+                .half_width
                 .hw_min(self.half_height.hw_min(self.half_length));
     }
 
