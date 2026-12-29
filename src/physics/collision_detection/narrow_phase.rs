@@ -1472,7 +1472,7 @@ impl<TCallbacks: INarrowPhaseCallbacks> NarrowPhaseGeneric<TCallbacks> {
 
     /// Processes a broad phase overlap between two collidables.
     pub fn handle_overlap(
-        &self,
+        &mut self,
         worker_index: i32,
         a: CollidableReference,
         b: CollidableReference,
