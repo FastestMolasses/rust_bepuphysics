@@ -182,6 +182,23 @@ impl IslandAwakener {
         self.awaken_set(set_index);
     }
 
+    /// A body or solver operation may already own one of the components.
+    /// Use its reborrow for the entire synchronous wake, including job setup
+    /// and disposal. Keep the short-lived pointers out of the persistent graph.
+    pub(crate) unsafe fn awaken_from_owner(
+        &self,
+        set_index: i32,
+        bodies: *mut Bodies,
+        solver: *mut Solver,
+    ) {
+        if set_index > 0 {
+            Self::new(
+                bodies, self.statics, solver, self.broad_phase, self.sleeper,
+                self.pair_cache, self.pool,
+            ).awaken_set(set_index);
+        }
+    }
+
     /// Wakes up all bodies and constraints within a set.
     /// Doesn't do anything if the set is awake (index zero).
     pub fn awaken_set(&mut self, set_index: i32) {

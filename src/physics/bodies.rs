@@ -573,17 +573,21 @@ impl Bodies {
         }
     }
 
+    #[inline(always)]
+    fn wake_for_edit(&mut self, set_index: i32) {
+        if set_index > 0 {
+            // SAFETY: A body edit owns the idle simulation. The synchronous wake
+            // uses this borrow of Bodies and cannot retain it past the call.
+            unsafe { (*self.awakener).awaken_from_owner(set_index, self, self.solver) }
+        }
+    }
+
     /// Changes the local mass and inertia tensor associated with a body.
     /// Properly handles the transition between kinematic and dynamic.
     /// Wakes up the body.
     pub fn set_local_inertia(&mut self, handle: BodyHandle, local_inertia: &BodyInertia) {
         let location = *self.handle_to_location.get(handle.0);
-        if location.set_index > 0 {
-            // Body is inactive — wake it up.
-            unsafe {
-                (*self.awakener).awaken_body(handle);
-            }
-        }
+        self.wake_for_edit(location.set_index);
         let location = *self.handle_to_location.get(handle.0);
         let set = self.sets.get_mut(location.set_index);
         let inertias = &mut set.dynamics_state.get_mut(location.index).inertia;
@@ -603,11 +607,7 @@ impl Bodies {
     /// Wakes up the body and updates bounds.
     pub fn set_shape(&mut self, handle: BodyHandle, new_shape: TypedIndex) {
         let location = *self.handle_to_location.get(handle.0);
-        if location.set_index > 0 {
-            unsafe {
-                (*self.awakener).awaken_body(handle);
-            }
-        }
+        self.wake_for_edit(location.set_index);
         let location = *self.handle_to_location.get(handle.0);
         debug_assert!(
             location.set_index == 0,
@@ -625,11 +625,7 @@ impl Bodies {
     pub fn apply_description(&mut self, handle: BodyHandle, description: &BodyDescription) {
         self.validate_existing_handle(handle);
         let location = *self.handle_to_location.get(handle.0);
-        if location.set_index > 0 {
-            unsafe {
-                (*self.awakener).awaken_body(handle);
-            }
-        }
+        self.wake_for_edit(location.set_index);
         let location = *self.handle_to_location.get(handle.0);
         let set = self.sets.get_mut(location.set_index);
         let old_shape = set.collidables.get(location.index).shape;
@@ -730,9 +726,7 @@ impl Bodies {
     #[inline(always)]
     pub fn remove(&mut self, handle: BodyHandle) {
         self.validate_existing_handle(handle);
-        unsafe {
-            (*self.awakener).awaken_set(self.handle_to_location.get(handle.0).set_index);
-        }
+        self.wake_for_edit(self.handle_to_location.get(handle.0).set_index);
         let index = self.handle_to_location.get(handle.0).index;
         self.remove_at(index);
     }

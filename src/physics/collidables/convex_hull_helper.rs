@@ -933,6 +933,7 @@ impl ConvexHullHelper {
         }
 
         edges_to_test.dispose(pool);
+        edge_face_counts.dispose(pool);
         face_points.dispose(pool);
         reduced_face_indices.dispose(pool);
         reduced_indices_set.dispose(pool);

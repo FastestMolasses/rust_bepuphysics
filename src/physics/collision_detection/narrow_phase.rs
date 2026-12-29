@@ -1293,15 +1293,17 @@ impl<TCallbacks: INarrowPhaseCallbacks> NarrowPhaseGeneric<TCallbacks> {
         self.base.worker_awakening_ptrs.clear();
         self.base.worker_pending_constraints.clear();
         for i in 0..thread_count as usize {
-            let worker = &mut self.overlap_workers[i];
-            let awakenings_ptr = &mut worker.pending_set_awakenings as *mut QuickList<i32>;
-            let pool_ptr = worker.batcher.pool;
-            self.base
-                .worker_awakening_ptrs
-                .push((awakenings_ptr, pool_ptr));
-            self.base
-                .worker_pending_constraints
-                .push(&mut worker.pending_constraints as *mut PendingConstraintAddCache);
+            // SAFETY: The vector has finished growing and remains fixed until
+            // postflush. Derive both field pointers from its allocation, since
+            // later speculative setup writes through a fresh worker borrow.
+            unsafe {
+                let worker = self.overlap_workers.as_mut_ptr().add(i);
+                self.base.worker_awakening_ptrs.push((
+                    &raw mut (*worker).pending_set_awakenings,
+                    (*worker).batcher.pool,
+                ));
+                self.base.worker_pending_constraints.push(&raw mut (*worker).pending_constraints);
+            }
         }
     }
 

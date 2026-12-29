@@ -21,7 +21,7 @@ use crate::physics::body_properties::{BodyInertia, RigidPose, RigidPoseWide};
 /// clockwise in right handed coordinates or counterclockwise in left handed coordinates will
 /// generate contacts.
 #[repr(C)]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct Triangle {
     /// First vertex of the triangle in local space.
     pub a: Vec3,

@@ -134,13 +134,13 @@ impl<TCompound: ICompoundShape, TMesh: IHomogeneousCompoundShape<Triangle, Trian
         // The triangles list persists until the continuation completes,
         // so we can pass a pointer to avoid additional shape copying.
         let cont = &mut *continuation;
-        let triangle_ptr = &mut cont.triangles[continuation_child_index]
-            as *mut crate::physics::collision_detection::mesh_reduction::Triangle;
-        *child_shape_data_b = triangle_ptr as *const u8;
+        let triangle = &mut cont.triangles[continuation_child_index];
         *child_type_b = Triangle::ID;
 
         let mesh = &*(pair.b as *const TMesh);
-        mesh.get_local_child(child_index_b, &mut cont.triangles[continuation_child_index]);
+        mesh.get_local_child(child_index_b, triangle);
+        // Publish the pointer after initialization through the same borrow.
+        *child_shape_data_b = triangle as *const _ as *const u8;
 
         // In meshes, the triangle's vertices already contain the offset,
         // so there is no additional offset — just the orientation.

@@ -850,7 +850,10 @@ impl Solver {
         // Adding a constraint assumes that the involved bodies are active, so wake up anything sleeping.
         if !self.awakener.is_null() {
             for &handle in body_handles {
-                (*self.awakener).awaken_body(handle);
+                let bodies = self.bodies;
+                (*bodies).validate_existing_handle(handle);
+                let set = (*bodies).handle_to_location.get(handle.0).set_index;
+                (*self.awakener).awaken_from_owner(set, bodies, self);
             }
         }
 
@@ -997,7 +1000,7 @@ impl Solver {
         if location.set_index > 0 {
             // In order to remove a constraint, it must be active.
             if !self.awakener.is_null() {
-                (*self.awakener).awaken_constraint(handle);
+                (*self.awakener).awaken_from_owner(location.set_index, self.bodies, self);
             }
         }
         let bodies = self.bodies;
@@ -1744,7 +1747,8 @@ impl Solver {
         description: &TDescription,
     ) {
         if !self.awakener.is_null() {
-            (*self.awakener).awaken_constraint(handle);
+            let set = self.handle_to_constraint.get(handle.0).set_index;
+            (*self.awakener).awaken_from_owner(set, self.bodies, self);
         }
         self.apply_description_without_waking_by_handle(handle, description);
     }

@@ -109,10 +109,10 @@ impl<
         let triangle_index = self.triangle_a_start_index.get();
         self.triangle_a_start_index.set(triangle_index + 1);
         let triangle = &mut cont.triangles[triangle_index];
-        *child_shape_data_a = triangle as *const _ as *const u8;
         *child_type_a = Triangle::ID;
         let mesh_a = &*(pair.a as *const TMeshA);
         mesh_a.get_local_child(child_index_a, triangle);
+        *child_shape_data_a = triangle as *const _ as *const u8;
         *child_pose_a = RigidPose::new(Vec3::ZERO, pair.orientation_a);
     }
 
@@ -131,13 +131,13 @@ impl<
         child_shape_data_b: &mut *const u8,
     ) {
         let cont = &mut *continuation;
-        let triangle_ptr = &mut cont.triangles[continuation_child_index]
-            as *mut crate::physics::collision_detection::mesh_reduction::Triangle;
-        *child_shape_data_b = triangle_ptr as *const u8;
+        let triangle = &mut cont.triangles[continuation_child_index];
         *child_type_b = Triangle::ID;
 
         let mesh_b = &*(pair.b as *const TMeshB);
-        mesh_b.get_local_child(child_index_b, &mut cont.triangles[continuation_child_index]);
+        mesh_b.get_local_child(child_index_b, triangle);
+        // Publish the pointer after initialization through the same borrow.
+        *child_shape_data_b = triangle as *const _ as *const u8;
 
         // In meshes, the triangle's vertices already contain the offset.
         *child_pose_b = RigidPose::new(Vec3::ZERO, pair.orientation_b);

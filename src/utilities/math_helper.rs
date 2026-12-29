@@ -5,7 +5,7 @@ use std::simd::cmp::SimdPartialOrd;
 use std::simd::num::SimdFloat;
 use std::simd::StdFloat;
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", not(miri)))]
 use std::arch::aarch64::*;
 #[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::*;
@@ -344,13 +344,16 @@ pub fn fast_reciprocal(v: Vector<f32>) -> Vector<f32> {
     {
         v.recip()
     }
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", not(miri)))]
+    // SAFETY: The AArch64 vector contains four contiguous f32 lanes matching NEON.
     unsafe {
         let v_neon = vld1q_f32(v.as_array().as_ptr());
         let result_neon = vrecpeq_f32(v_neon);
         std::mem::transmute(result_neon)
     }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    // Miri lacks the AArch64 reciprocal estimate intrinsics. Use the
+    // portable implementation there, keeping native instruction selection.
+    #[cfg(not(any(target_arch = "x86_64", all(target_arch = "aarch64", not(miri)))))]
     {
         v.recip()
     }
@@ -388,13 +391,16 @@ pub fn fast_reciprocal_square_root(v: Vector<f32>) -> Vector<f32> {
     {
         Vector::<f32>::splat(1.0) / v.sqrt()
     }
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", not(miri)))]
+    // SAFETY: The AArch64 vector contains four contiguous f32 lanes matching NEON.
     unsafe {
         let v_neon = vld1q_f32(v.as_array().as_ptr());
         let result_neon = vrsqrteq_f32(v_neon);
         std::mem::transmute(result_neon)
     }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    // Miri lacks the AArch64 reciprocal estimate intrinsics. Use the
+    // portable implementation there, keeping native instruction selection.
+    #[cfg(not(any(target_arch = "x86_64", all(target_arch = "aarch64", not(miri)))))]
     {
         Vector::<f32>::splat(1.0) / v.sqrt()
     }
