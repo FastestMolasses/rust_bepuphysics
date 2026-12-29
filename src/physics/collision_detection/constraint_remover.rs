@@ -457,6 +457,16 @@ impl ConstraintRemover {
         batch_count
     }
 
+    /// Constraints that the jobs of [`Self::create_flush_jobs`] will remove.
+    pub(crate) fn removed_constraint_count(&self) -> i32 {
+        self.batches.as_ref().map_or(0, |batches| {
+            (0..batches.batch_count)
+                .map(|i| unsafe { batches.removals_for_type_batches.get(i) })
+                .map(|removals| removals.constraint_handles_to_remove.count)
+                .sum()
+        })
+    }
+
     /// Returns the handles associated with all removed constraints to the solver's handle pool.
     pub fn return_constraint_handles(&mut self) {
         if let Some(ref batches) = self.batches {

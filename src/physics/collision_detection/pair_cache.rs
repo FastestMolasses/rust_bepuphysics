@@ -335,6 +335,14 @@ impl PairCache {
             .pair = *pair;
     }
 
+    /// Pairs that [`Self::flush_mapping_changes`] will add or remove.
+    pub(crate) fn pending_change_count(&self) -> i32 {
+        (0..self.worker_pending_changes.len())
+            .map(|i| unsafe { self.worker_pending_changes.get(i) })
+            .map(|changes| changes.pending_adds.count + changes.pending_removes.count)
+            .sum()
+    }
+
     /// Flush all deferred changes from the last narrow phase execution.
     pub fn flush_mapping_changes(&mut self) {
         // Flush all pending adds from the new set.

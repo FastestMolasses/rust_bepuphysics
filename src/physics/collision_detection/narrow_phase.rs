@@ -56,6 +56,10 @@ use std::sync::atomic::{AtomicI32, Ordering};
 // Data types from NarrowPhaseConstraintUpdate.cs
 // ============================================================================
 
+/// Below this many changed pairs and constraints, the calling thread does the work alone. One item costs
+/// about 50 ns, so this is about 13 us, less than waking a thread. A settled scene stays below it.
+const MINIMUM_ITEMS_FOR_DISPATCH: i32 = 256;
+
 /// Associated with a pair of two collidables that each are controlled by bodies.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
@@ -1048,6 +1052,9 @@ impl NarrowPhase {
 
         if let Some(dispatcher) = thread_dispatcher {
             // Multithreaded: use atomic job index for work stealing.
+            let is_small = self.pair_cache.pending_change_count()
+                + self.constraint_remover.removed_constraint_count()
+                < MINIMUM_ITEMS_FOR_DISPATCH;
             unsafe {
                 *self.flush_job_index.get() = -1;
             }
@@ -1055,7 +1062,7 @@ impl NarrowPhase {
             unsafe {
                 dispatcher.dispatch_workers(
                     Self::flush_worker_loop_fn,
-                    self.flush_jobs.count,
+                    if is_small { 1 } else { self.flush_jobs.count },
                     self_ptr,
                     None,
                 );
@@ -2156,10 +2163,16 @@ impl<TCallbacks: INarrowPhaseCallbacks> NarrowPhaseGeneric<TCallbacks> {
                 *self.preflush_job_index.get() = -1;
             }
             let self_ptr = self as *mut NarrowPhaseGeneric<TCallbacks> as *mut ();
+            let is_small = new_constraint_count < MINIMUM_ITEMS_FOR_DISPATCH
+                && _awakener_phase_one_job_count == 0;
             unsafe {
                 dispatcher.dispatch_workers(
                     Self::preflush_worker_loop_fn,
-                    self.preflush_jobs.count,
+                    if is_small {
+                        1
+                    } else {
+                        self.preflush_jobs.count
+                    },
                     self_ptr,
                     None,
                 );
