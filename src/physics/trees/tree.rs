@@ -65,12 +65,15 @@ impl Tree {
     #[inline(always)]
     pub unsafe fn get_bounds_pointers(&self, leaf_index: i32) -> (*mut Vec3, *mut Vec3) {
         let leaf = *self.leaves.get(leaf_index);
-        let node_child = (self.nodes.get(leaf.node_index()) as *const Node as *const NodeChild)
-            .add(leaf.child_index() as usize) as *mut NodeChild;
-        (
-            &mut (*node_child).min as *mut Vec3,
-            &mut (*node_child).max as *mut Vec3,
-        )
+        // Keep the buffer's write provenance. A shared Node reference freezes
+        // the child fields, even if subsequently cast back to a mutable pointer.
+        let node = self
+            .nodes
+            .as_ptr()
+            .cast_mut()
+            .add(leaf.node_index() as usize);
+        let child = node.cast::<NodeChild>().add(leaf.child_index() as usize);
+        (&raw mut (*child).min, &raw mut (*child).max)
     }
 
     /// Applies updated bounds to the given leaf index in the tree, refitting the tree to match.
