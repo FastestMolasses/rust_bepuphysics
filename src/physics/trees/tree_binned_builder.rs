@@ -2075,22 +2075,18 @@ unsafe fn binned_builder_internal(
         let mut worker_bins_allocation: Buffer<u8> =
             (*pool_ptr).take_at_least(worker_bins_byte_count);
 
-        let mut worker_contexts_vec: Vec<MaybeUninit<BinnedBuildWorkerContext>> =
-            Vec::with_capacity(worker_count as usize);
-        worker_contexts_vec.set_len(worker_count as usize);
+        let mut worker_contexts: Buffer<BinnedBuildWorkerContext> = (*pool_ptr).take(worker_count);
         let mut bin_alloc_start = 0i32;
-        for ctx in worker_contexts_vec.iter_mut() {
-            ctx.write(BinnedBuildWorkerContext::new(
-                worker_bins_allocation,
-                &mut bin_alloc_start,
-                allocated_bin_count,
-            ));
+        for i in 0..worker_count as usize {
+            worker_contexts
+                .as_mut_ptr()
+                .add(i)
+                .write(BinnedBuildWorkerContext::new(
+                    worker_bins_allocation,
+                    &mut bin_alloc_start,
+                    allocated_bin_count,
+                ));
         }
-        let worker_contexts = Buffer::new(
-            worker_contexts_vec.as_mut_ptr() as *mut BinnedBuildWorkerContext,
-            worker_count,
-            0,
-        );
 
         let mut task_stack_storage: Option<TaskStack> = None;
         let actual_task_stack_ptr = if let Some(ts_ptr) = task_stack_pointer {
@@ -2170,6 +2166,7 @@ unsafe fn binned_builder_internal(
                 ts.dispose(&mut *pool_ptr, disp);
             }
         }
+        (*pool_ptr).return_buffer(&mut worker_contexts);
         (*pool_ptr).return_buffer(&mut worker_bins_allocation);
     }
 }
