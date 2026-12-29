@@ -128,6 +128,11 @@ pub struct DefaultNarrowPhaseCallbacks {
     pub filter: Option<ContactFilter>,
 }
 
+// SAFETY: Shared access to groups only reads CollisionGroups. Resizing,
+// writing entries and accessing the backing pool require exclusive access.
+// The optional user filter is Sync.
+unsafe impl Sync for DefaultNarrowPhaseCallbacks {}
+
 impl DefaultNarrowPhaseCallbacks {
     /// `pool` backs the [`CollisionGroups`] property and must outlive the callbacks.
     pub fn new(

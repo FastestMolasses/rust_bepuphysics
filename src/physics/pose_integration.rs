@@ -33,7 +33,10 @@ pub enum AngularIntegrationMode {
 /// Defines a type that handles callbacks for body pose integration.
 ///
 /// Corresponds to `IPoseIntegratorCallbacks` in C#.
-pub trait IPoseIntegratorCallbacks {
+///
+/// Workers can invoke shared methods concurrently. Mutable setup and
+/// teardown run outside those dispatches.
+pub trait IPoseIntegratorCallbacks: Sync {
     /// Gets how the pose integrator should handle angular velocity integration.
     fn angular_integration_mode(&self) -> AngularIntegrationMode;
 

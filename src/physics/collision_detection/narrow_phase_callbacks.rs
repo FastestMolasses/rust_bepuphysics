@@ -47,7 +47,10 @@ impl Default for PairMaterialProperties {
 }
 
 /// Defines handlers for narrow phase events.
-pub trait INarrowPhaseCallbacks {
+///
+/// Workers can invoke shared methods concurrently. Mutable setup and
+/// teardown run outside those dispatches.
+pub trait INarrowPhaseCallbacks: Sync {
     /// Performs any required initialization logic after the Simulation instance has been constructed.
     fn initialize(&mut self, simulation: *mut crate::physics::simulation::Simulation);
 
