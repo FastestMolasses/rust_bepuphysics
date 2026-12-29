@@ -2022,7 +2022,9 @@ impl<TCallbacks: INarrowPhaseCallbacks> NarrowPhaseGeneric<TCallbacks> {
         let _awakener_phase_one_job_count = awakener_phase_one_job_count;
         let _awakener_phase_two_job_count = awakener_phase_two_job_count;
 
-        if let Some(dispatcher) = thread_dispatcher.filter(|_| thread_count > 1) {
+        // One thread also takes this path in deterministic mode, because only this path sorts the new
+        // constraints. Otherwise one thread would give a different result from several.
+        if let Some(dispatcher) = thread_dispatcher.filter(|_| thread_count > 1 || deterministic) {
             let pool = unsafe { &mut *self.base.pool };
             // Fixed initial capacity of 128 + max awakener jobs
             let initial_capacity =

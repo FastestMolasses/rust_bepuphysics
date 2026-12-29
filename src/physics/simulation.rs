@@ -78,6 +78,7 @@ pub struct Simulation {
     pub timestepper: Box<dyn ITimestepper>,
 
     /// Whether to use a deterministic time step when using multithreading.
+    /// The result is then the same for every thread count, one included.
     /// When set to true, additional time is spent sorting constraint additions and transfers.
     pub deterministic: bool,
 
