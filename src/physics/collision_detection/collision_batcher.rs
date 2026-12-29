@@ -24,7 +24,6 @@ use crate::physics::collision_detection::untyped_list::UntypedList;
 use crate::utilities::memory::buffer::Buffer;
 use crate::utilities::memory::buffer_pool::BufferPool;
 use glam::{Quat, Vec3};
-use std::mem::MaybeUninit;
 
 /// A raw byte blob that doesn't auto-resize. Used for caching shape data.
 #[repr(C)]
@@ -745,11 +744,7 @@ impl<TCallbacks: ICollisionCallbacks> CollisionBatcher<TCallbacks> {
 
     /// Reports an empty collision result.
     pub fn process_empty_result(&mut self, continuation: &PairContinuation) {
-        let mut manifold = MaybeUninit::<ConvexContactManifold>::uninit();
-        unsafe {
-            (*manifold.as_mut_ptr()).count = 0;
-            self.process_convex_result(&mut *manifold.as_mut_ptr(), continuation);
-        }
+        self.process_convex_result(&mut ConvexContactManifold::default(), continuation);
     }
 
     /// Submits a subpair whose testing was blocked by user callback as complete to any relevant continuations.
