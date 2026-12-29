@@ -793,7 +793,7 @@ impl IslandAwakener {
         // BroadPhase job
         {
             let job = self.phase_two_jobs.allocate_unsafely();
-            job.job_type = PhaseTwoJobType::BroadPhase;
+            *job = PhaseTwoJob::default();
         }
 
         // Multiple source sets can contribute to the same target type batch in the fallback.
@@ -830,6 +830,8 @@ impl IslandAwakener {
                 for job_index in 0..set_job_count {
                     let job = phase_one_jobs.allocate_unsafely();
                     job.job_type = PhaseOneJobType::CopyBodyRegion;
+                    // Dispatch copies the entire job, including the unused batch index.
+                    job.batch_index = 0;
                     job.source_set = source_set_index;
                     job.source_start = previous_source_end;
                     job.target_start = (*active_set_ptr).count;
@@ -893,7 +895,10 @@ impl IslandAwakener {
                         for j in 0..job_count {
                             let count = if j < rem { base + 1 } else { base };
                             let job = phase_two_jobs.allocate_unsafely();
-                            job.job_type = PhaseTwoJobType::CopyConstraintRegion;
+                            *job = PhaseTwoJob {
+                                job_type: PhaseTwoJobType::CopyConstraintRegion,
+                                ..Default::default()
+                            };
                             job.copy_constraint_region = CopyConstraintRegionJob {
                                 type_id: source_type_batch.type_id,
                                 batch: batch_index,
@@ -973,7 +978,10 @@ impl IslandAwakener {
             );
             for i in 0..target_fallback_type_batches_to_sources.count {
                 let job = phase_two_jobs.allocate_unsafely();
-                job.job_type = PhaseTwoJobType::AddFallbackTypeBatchConstraints;
+                *job = PhaseTwoJob {
+                    job_type: PhaseTwoJobType::AddFallbackTypeBatchConstraints,
+                    ..Default::default()
+                };
                 let target_tb_index = *target_fallback_type_batches_to_sources.key_at(i);
                 let list = target_fallback_type_batches_to_sources.value_at(i);
                 // Slice the span to create a buffer of just the used portion
