@@ -1143,6 +1143,8 @@ pub struct NarrowPhaseGeneric<TCallbacks: INarrowPhaseCallbacks> {
     sorted_constraints: Buffer<QuickList<SortConstraintTarget>>,
     /// Job index for multithreaded preflush (accessed via Interlocked.Increment in C#).
     preflush_job_index: UnsafeCell<i32>,
+    /// Freshness jobs that have not finished. Constraints are added once it reaches zero.
+    freshness_jobs_left: AtomicI32,
     /// List of preflush jobs for multithreaded dispatch.
     preflush_jobs: QuickList<PreflushJob>,
 }
@@ -1211,6 +1213,7 @@ impl<TCallbacks: INarrowPhaseCallbacks> NarrowPhaseGeneric<TCallbacks> {
             overlap_workers: Vec::new(),
             sorted_constraints: Buffer::default(),
             preflush_job_index: UnsafeCell::new(-1),
+            freshness_jobs_left: AtomicI32::new(0),
             preflush_jobs: QuickList::default(),
         }
     }
@@ -1575,11 +1578,19 @@ impl<TCallbacks: INarrowPhaseCallbacks> NarrowPhaseGeneric<TCallbacks> {
                 let bodies = unsafe { &*self.base.bodies };
                 let a_in_static_tree = pair.a.mobility() == CollidableMobility::Static
                     || unsafe {
-                        bodies.handle_to_location.get(pair.a.raw_handle_value()).set_index > 0
+                        bodies
+                            .handle_to_location
+                            .get(pair.a.raw_handle_value())
+                            .set_index
+                            > 0
                     };
                 let b_in_static_tree = pair.b.mobility() == CollidableMobility::Static
                     || unsafe {
-                        bodies.handle_to_location.get(pair.b.raw_handle_value()).set_index > 0
+                        bodies
+                            .handle_to_location
+                            .get(pair.b.raw_handle_value())
+                            .set_index
+                            > 0
                     };
                 let a_tree = if a_in_static_tree {
                     &broad_phase.static_tree
@@ -1777,8 +1788,7 @@ impl<TCallbacks: INarrowPhaseCallbacks> NarrowPhaseGeneric<TCallbacks> {
                     // Entries can be 4-mod-8 aligned, so this must be an unaligned read.
                     constraint.sort_key = unsafe {
                         std::ptr::read_unaligned(
-                            worker_list.buffer.as_ptr().add(index_in_bytes as usize)
-                                as *const u64,
+                            worker_list.buffer.as_ptr().add(index_in_bytes as usize) as *const u64,
                         )
                     };
                     index_in_bytes += entry_size_in_bytes;
@@ -1802,6 +1812,7 @@ impl<TCallbacks: INarrowPhaseCallbacks> NarrowPhaseGeneric<TCallbacks> {
                         );
                     }
                 }
+                self.freshness_jobs_left.fetch_sub(1, Ordering::Release);
             }
             PreflushJobType::SortContactConstraintType => {
                 // Use raw pointer to avoid borrow conflicts between sorted_constraints and overlap_workers.
@@ -1838,6 +1849,7 @@ impl<TCallbacks: INarrowPhaseCallbacks> NarrowPhaseGeneric<TCallbacks> {
                 }
             }
             PreflushJobType::NondeterministicConstraintAdd => {
+                self.wait_for_freshness_jobs();
                 let np_ptr = &self.base as *const NarrowPhase;
                 let solver = unsafe { &mut *self.base.solver };
                 let pair_cache = &mut self.base.pair_cache;
@@ -1849,6 +1861,7 @@ impl<TCallbacks: INarrowPhaseCallbacks> NarrowPhaseGeneric<TCallbacks> {
                 }
             }
             PreflushJobType::DeterministicConstraintAdd => {
+                self.wait_for_freshness_jobs();
                 let np_ptr = &self.base as *const NarrowPhase;
                 let solver = unsafe { &mut *self.base.solver };
                 let pair_cache = &mut self.base.pair_cache;
@@ -1883,6 +1896,20 @@ impl<TCallbacks: INarrowPhaseCallbacks> NarrowPhaseGeneric<TCallbacks> {
                         (*self.base.awakener).execute_phase_two_job(job.job_index);
                     }
                 }
+            }
+        }
+    }
+
+    /// Adding a constraint can grow a type batch, which moves the body references that the freshness
+    /// jobs read. Those jobs are short and are handed out first, so this only waits for their tail.
+    fn wait_for_freshness_jobs(&self) {
+        let mut spins = 0;
+        while self.freshness_jobs_left.load(Ordering::Acquire) > 0 {
+            spins += 1;
+            if spins < 1000 {
+                std::hint::spin_loop();
+            } else {
+                std::thread::yield_now();
             }
         }
     }
@@ -2165,27 +2192,9 @@ impl<TCallbacks: INarrowPhaseCallbacks> NarrowPhaseGeneric<TCallbacks> {
                 );
             }
 
-            // THIRD PHASE: constraint adds + freshness checker
+            // THIRD PHASE: freshness checker, then constraint adds
             self.preflush_jobs.clear();
             let pool = unsafe { &mut *self.base.pool };
-            if deterministic {
-                self.preflush_jobs.add(
-                    PreflushJob {
-                        job_type: PreflushJobType::DeterministicConstraintAdd,
-                        ..PreflushJob::default()
-                    },
-                    pool,
-                );
-            } else {
-                self.preflush_jobs.add(
-                    PreflushJob {
-                        job_type: PreflushJobType::NondeterministicConstraintAdd,
-                        worker_index_or_count: thread_count as i32,
-                        ..PreflushJob::default()
-                    },
-                    pool,
-                );
-            }
             // Create freshness check jobs.
             // IMPORTANT: Must set cached_dispatcher on the freshness checker so that
             // enqueue_stale_removal uses per-worker pools instead of the shared main pool.
@@ -2243,6 +2252,25 @@ impl<TCallbacks: INarrowPhaseCallbacks> NarrowPhaseGeneric<TCallbacks> {
                         pool,
                     );
                 }
+            }
+            self.freshness_jobs_left = AtomicI32::new(self.preflush_jobs.count);
+            if deterministic {
+                self.preflush_jobs.add(
+                    PreflushJob {
+                        job_type: PreflushJobType::DeterministicConstraintAdd,
+                        ..PreflushJob::default()
+                    },
+                    pool,
+                );
+            } else {
+                self.preflush_jobs.add(
+                    PreflushJob {
+                        job_type: PreflushJobType::NondeterministicConstraintAdd,
+                        worker_index_or_count: thread_count as i32,
+                        ..PreflushJob::default()
+                    },
+                    pool,
+                );
             }
             unsafe {
                 *self.preflush_job_index.get() = -1;
@@ -2303,7 +2331,6 @@ impl<TCallbacks: INarrowPhaseCallbacks> NarrowPhaseGeneric<TCallbacks> {
             sets_to_awaken.dispose(pool);
         }
     }
-
 }
 
 // =============================================================================
