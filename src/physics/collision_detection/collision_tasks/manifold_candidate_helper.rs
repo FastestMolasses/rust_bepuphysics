@@ -257,7 +257,8 @@ impl ManifoldCandidateHelper {
                 i as i32,
                 &mut contact_exists,
             );
-            if (contact_exists.simd_eq(Vector::<i32>::splat(-i32::MAX))).any() {
+            // Upstream compares with -int.MaxValue, which a mask of 0 and -1 never equals.
+            if contact_exists.simd_ne(Vector::<i32>::splat(0)).any() {
                 max_count = i as i32 + 1;
                 break;
             }
