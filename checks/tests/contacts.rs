@@ -28,7 +28,7 @@ use rust_bepuphysics::physics::{
     },
     static_description::StaticDescription,
 };
-use rust_bepuphysics::utilities::thread_dispatcher::ThreadDispatcher;
+use rust_bepuphysics::utilities::thread_dispatcher::{IThreadDispatcher, ThreadDispatcher};
 
 fn contact(build: impl FnOnce(&mut TestSim) -> (TypedIndex, f32)) {
     let mut sim = TestSim::with_config(-10.0 * Vec3::Y, SolveDescription::with_defaults(2, 1), 1.0);
@@ -247,6 +247,11 @@ fn two_workers() {
     }
     for _ in 0..2 {
         sim.simulation.timestep(DT, Some(&dispatcher));
+        #[cfg(debug_assertions)]
+        for i in 0..dispatcher.thread_count() {
+            // SAFETY: The step joined all workers. The borrow ends before the next step.
+            unsafe { dispatcher.worker_pool(i) }.assert_empty();
+        }
     }
     for state in sim.snapshot() {
         assert!(state.is_finite() && state.position.y > 0.48, "{state:?}");

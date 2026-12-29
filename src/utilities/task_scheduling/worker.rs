@@ -36,8 +36,8 @@ pub(crate) unsafe fn pool_mut(
 #[repr(C)]
 pub struct Worker {
     /// Tracks allocations made over the course of the worker's lifetime for later disposal.
-    /// Stores raw pointers to jobs as `usize` (matching C#'s `QuickList<nuint>`).
-    allocated_jobs: QuickList<usize>,
+    /// Preserve allocation provenance until the worker resets or is disposed.
+    allocated_jobs: QuickList<*mut Job>,
     /// Head of the linked list of continuation blocks.
     continuation_head: *mut ContinuationBlock,
     /// Index of this worker in the thread pool.
@@ -81,7 +81,7 @@ impl Worker {
     /// The thread_pool must be the correct pool for this worker.
     pub unsafe fn dispose(&mut self, thread_pool: &mut BufferPool) {
         for i in 0..self.allocated_jobs.count {
-            let job_ptr = self.allocated_jobs.span[i] as *mut Job;
+            let job_ptr = self.allocated_jobs.span[i];
             (*job_ptr).dispose(thread_pool);
         }
         self.allocated_jobs.dispose(thread_pool);
@@ -96,7 +96,7 @@ impl Worker {
     /// The thread_pool must be the correct pool for this worker.
     pub unsafe fn reset(&mut self, thread_pool: &mut BufferPool) {
         for i in 0..self.allocated_jobs.count {
-            let job_ptr = self.allocated_jobs.span[i] as *mut Job;
+            let job_ptr = self.allocated_jobs.span[i];
             (*job_ptr).dispose(thread_pool);
         }
         self.allocated_jobs.count = 0;
@@ -126,7 +126,7 @@ impl Worker {
         // Note that we allocate jobs on the heap directly; it's safe to resize the
         // AllocatedJobs list because it's just storing pointers.
         let job = Job::create(tasks, tag, thread_pool);
-        *self.allocated_jobs.allocate(thread_pool) = job as usize;
+        *self.allocated_jobs.allocate(thread_pool) = job;
         job
     }
 

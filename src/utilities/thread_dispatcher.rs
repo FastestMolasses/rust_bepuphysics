@@ -57,8 +57,10 @@ pub trait IThreadDispatcher: Send + Sync {
     /// Gets a specific worker's buffer pool as an immutable reference.
     ///
     /// # Safety
-    /// Caller must ensure no mutable access is happening concurrently.
-    fn worker_pool(&self, worker_index: i32) -> &BufferPool {
+    /// The caller must keep the indexed pool free of mutable access for
+    /// the reference's entire lifetime, including subsequent dispatches.
+    unsafe fn worker_pool(&self, worker_index: i32) -> &BufferPool {
+        // SAFETY: The caller guarantees exclusive read access until the borrow ends.
         unsafe { self.worker_pools().get_pool_ref(worker_index as usize) }
     }
 

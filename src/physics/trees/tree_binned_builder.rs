@@ -74,12 +74,20 @@ impl RefComparer<NodeChild> for BoundsComparerZ {
 
 // ── Suballocate helper ─────────────────────────────────────────────────────
 
+// A worker's last array contains i32 leaf counts. Pad its byte stride so
+// the next worker can start with aligned vector bounds, even for odd counts.
+#[inline(always)]
+fn align_bin_bytes(bytes: i32) -> i32 {
+    (bytes as usize).next_multiple_of(mem::align_of::<BoundingBox4>()) as i32
+}
+
 /// Carves out a typed region from a raw byte buffer, advancing `start`.
 #[inline(always)]
 unsafe fn suballocate<T>(buffer: Buffer<u8>, start: &mut i32, count: i32) -> Buffer<T> {
     let size = count * mem::size_of::<T>() as i32;
     let previous = *start;
     *start += size;
+    debug_assert!(buffer.as_ptr().add(previous as usize).cast::<T>().is_aligned());
     buffer.slice_offset(previous, size).cast::<T>()
 }
 
@@ -326,14 +334,15 @@ unsafe fn centroid_prepass_worker(
     worker_index: i32,
     _dispatcher: &dyn IThreadDispatcher,
 ) {
-    let context = &mut *(untyped_context as *mut CentroidPrepassTaskContext);
+    // Task IDs are unique. For larger workloads each worker accumulates in its own slot.
+    let context = &*(untyped_context as *const CentroidPrepassTaskContext);
     let (start, count) = context.task_data.get_slot_interval(task_id);
     let bounds_slice_ptr = context.bounds.as_ptr().add(start as usize);
     let centroid_bounds = compute_centroid_bounds(bounds_slice_ptr, count);
     if context.task_data.task_count_fits_in_worker_count {
-        *context.prepass_workers.get_mut(task_id as i32) = centroid_bounds;
+        *context.prepass_workers.get_ptr(task_id as i32).cast_mut() = centroid_bounds;
     } else {
-        let worker_bounds = context.prepass_workers.get_mut(worker_index);
+        let worker_bounds = &mut *context.prepass_workers.get_ptr(worker_index).cast_mut();
         worker_bounds.min = worker_bounds.min.min(centroid_bounds.min);
         worker_bounds.max = worker_bounds.max.max(centroid_bounds.max);
     }
@@ -346,9 +355,11 @@ unsafe fn multithreaded_centroid_prepass(
     worker_index: i32,
     dispatcher: &dyn IThreadDispatcher,
 ) -> BoundingBox4 {
-    let worker_pool = &mut *dispatcher.worker_pool_ptr(worker_index);
+    // The task stack can allocate from this pool inside for_loop. Borrow only
+    // for the take and return on this worker, outside the nested dispatch.
+    let worker_pool = dispatcher.worker_pool_ptr(worker_index);
     let prepass_workers: Buffer<BoundingBox4> =
-        worker_pool.take_at_least(task_data.worker_count.min(task_data.task_count));
+        (*worker_pool).take_at_least(task_data.worker_count.min(task_data.task_count));
     let task_count = task_data.task_count;
     let active_worker_count = task_data.worker_count.min(task_count);
 
@@ -386,7 +397,7 @@ unsafe fn multithreaded_centroid_prepass(
         result.max = result.max.max(wb.max);
     }
     let mut pw = task_context.prepass_workers;
-    worker_pool.return_buffer(&mut pw);
+    (*worker_pool).return_buffer(&mut pw);
     result
 }
 
@@ -396,16 +407,17 @@ unsafe fn bin_subtrees_worker(
     worker_index: i32,
     _dispatcher: &dyn IThreadDispatcher,
 ) {
-    let context = &mut *(untyped_context as *mut BinSubtreesTaskContext);
+    let context = &*(untyped_context as *const BinSubtreesTaskContext);
     let effective_worker_index = if context.task_data.task_count_fits_in_worker_count {
         task_id as i32
     } else {
         worker_index
     };
-    let worker = context.bin_subtrees_workers.get_mut(effective_worker_index);
+    // Each task owns its slot or reuses the slot exclusive to its worker.
+    let worker = &mut *context.bin_subtrees_workers.get_ptr(effective_worker_index).cast_mut();
     *context
         .worker_helped_with_binning
-        .get_mut(effective_worker_index) = true;
+        .get_ptr(effective_worker_index).cast_mut() = true;
 
     if context.task_data.task_count_fits_in_worker_count {
         for i in 0..context.bin_count {
@@ -448,19 +460,25 @@ unsafe fn multithreaded_bin_subtrees(
     worker_index: i32,
     dispatcher: &dyn IThreadDispatcher,
 ) {
-    let worker_pool = &mut *dispatcher.worker_pool_ptr(worker_index);
+    // The task stack can allocate from this pool inside for_loop. Borrow only
+    // for the take and return on this worker, outside the nested dispatch.
+    let worker_pool = dispatcher.worker_pool_ptr(worker_index);
     let effective_worker_count = (*mt_context).workers.len().min(task_data.task_count);
 
     // Bulk allocation for worker contexts
-    let alloc_size = (mem::size_of::<BinSubtreesWorkerContext>() as i32
-        + (mem::size_of::<BoundingBox4>() as i32 * 2 + mem::size_of::<i32>() as i32) * bin_count
-        + mem::size_of::<bool>() as i32 * task_data.worker_count)
-        * effective_worker_count;
-    let allocation: Buffer<u8> = worker_pool.take_at_least(alloc_size);
+    let header = align_bin_bytes(
+        mem::size_of::<BinSubtreesWorkerContext>() as i32 * effective_worker_count,
+    );
+    let stride = align_bin_bytes(
+        (mem::size_of::<BoundingBox4>() as i32 * 2 + mem::size_of::<i32>() as i32) * bin_count,
+    );
+    let alloc_size = header + (stride + mem::size_of::<bool>() as i32) * effective_worker_count;
+    let allocation: Buffer<u8> = (*worker_pool).take_at_least(alloc_size);
     let mut alloc_start = 0i32;
     let bin_subtrees_workers: Buffer<BinSubtreesWorkerContext> =
         suballocate(allocation, &mut alloc_start, effective_worker_count);
     for i in 0..effective_worker_count {
+        alloc_start = header + stride * i;
         let w = &mut *bin_subtrees_workers.as_ptr().add(i as usize).cast_mut();
         w.bin_bounding_boxes = suballocate(allocation, &mut alloc_start, bin_count);
         w.bin_centroid_bounding_boxes = suballocate(allocation, &mut alloc_start, bin_count);
@@ -522,7 +540,7 @@ unsafe fn multithreaded_bin_subtrees(
     );
 
     // Merge worker results into the dispatching worker's bins.
-    let main_worker = (*mt_context).workers.get_mut(worker_index);
+    let main_worker = &mut *(*mt_context).workers.get_ptr(worker_index).cast_mut();
     let cache0 = task_context.bin_subtrees_workers.get(0);
     cache0
         .bin_bounding_boxes
@@ -556,7 +574,7 @@ unsafe fn multithreaded_bin_subtrees(
     }
 
     let mut alloc_buf = allocation;
-    worker_pool.return_buffer(&mut alloc_buf);
+    (*worker_pool).return_buffer(&mut alloc_buf);
 }
 
 unsafe fn partition_subtrees_worker(
@@ -778,6 +796,8 @@ struct BinnedBuilderContext {
 
 /// Writes a node and its metanode, returning the child indices.
 #[inline(always)]
+// SAFETY: The builder assigns each job disjoint nodes and distinct leaf indices.
+// Jobs share only the leaf buffer descriptor.
 unsafe fn build_node(
     a: &BoundingBox4,
     b: &BoundingBox4,
@@ -791,7 +811,7 @@ unsafe fn build_node(
     child_index_in_parent: i32,
     subtree_count_a: i32,
     subtree_count_b: i32,
-    leaves: &mut Buffer<Leaf>,
+    leaves: &Buffer<Leaf>,
     handle_leaves: bool,
 ) -> (i32, i32) {
     if metanodes.allocated() {
@@ -812,7 +832,7 @@ unsafe fn build_node(
         if handle_leaves {
             debug_assert!(leaf_count_a == 1);
             debug_assert!(a_index < 0);
-            *leaves.as_mut_ptr().add(Tree::encode(a_index) as usize) = Leaf::new(node_index, 0);
+            *leaves.as_ptr().cast_mut().add(Tree::encode(a_index) as usize) = Leaf::new(node_index, 0);
         }
     } else {
         a_index = node_index + 1;
@@ -826,7 +846,7 @@ unsafe fn build_node(
         if handle_leaves {
             debug_assert!(leaf_count_b == 1);
             debug_assert!(b_index < 0);
-            *leaves.as_mut_ptr().add(Tree::encode(b_index) as usize) = Leaf::new(node_index, 1);
+            *leaves.as_ptr().cast_mut().add(Tree::encode(b_index) as usize) = Leaf::new(node_index, 1);
         }
     } else {
         b_index = node_index + subtree_count_a; // nodeIndex + 1 + (subtreeCountA - 1)
@@ -995,7 +1015,7 @@ unsafe fn build_node_for_degeneracy(
         child_index_in_parent,
         subtree_count_a,
         subtree_count_b,
-        &mut (*ctx).leaves,
+        &(*ctx).leaves,
         (*ctx).handle_leaves,
     );
     (subtree_count_a, subtree_count_b, a_index, b_index)
@@ -1148,7 +1168,7 @@ unsafe fn micro_sweep_for_binned_builder(
             child_index_in_parent,
             1,
             1,
-            &mut (*ctx).leaves,
+            &(*ctx).leaves,
             (*ctx).handle_leaves,
         );
         return;
@@ -1370,7 +1390,7 @@ unsafe fn micro_sweep_for_binned_builder(
         child_index_in_parent,
         subtree_count_a,
         subtree_count_b,
-        &mut (*ctx).leaves,
+        &(*ctx).leaves,
         (*ctx).handle_leaves,
     );
 
@@ -1493,7 +1513,7 @@ unsafe fn binned_build_node(
             child_index_in_parent,
             1,
             1,
-            &mut (*ctx).leaves,
+            &(*ctx).leaves,
             (*ctx).handle_leaves,
         );
         return;
@@ -1874,7 +1894,7 @@ unsafe fn binned_build_node(
         child_index_in_parent,
         subtree_count_a,
         subtree_count_b,
-        &mut (*ctx).leaves,
+        &(*ctx).leaves,
         (*ctx).handle_leaves,
     );
 
@@ -1888,6 +1908,8 @@ unsafe fn binned_build_node(
         && subtree_count_a >= MINIMUM_SUBTREES_PER_THREAD_FOR_NODE_JOB
         && subtree_count_b >= MINIMUM_SUBTREES_PER_THREAD_FOR_NODE_JOB;
 
+    // The queued child borrows this storage until wait_for_completion_unfiltered returns.
+    let mut node_push_context;
     let mut node_b_continuation = ContinuationHandle::default();
     if should_push_b_onto_mt_queue {
         // Both children are large. Push child B onto the task stack for parallel execution.
@@ -1895,8 +1917,7 @@ unsafe fn binned_build_node(
             debug_assert!(MINIMUM_SUBTREES_PER_THREAD_FOR_NODE_JOB > 1);
         }
         let mt_ctx = mt_context_ptr.unwrap();
-        // Allocate params on the local stack — we must preserve the stack frame until WaitForCompletion.
-        let mut node_push_context = NodePushTaskContext {
+        node_push_context = NodePushTaskContext {
             context: ctx,
             node_index: node_child_index_b,
             parent_node_index: node_index,
@@ -1909,7 +1930,7 @@ unsafe fn binned_build_node(
             | if use_pong_buffer { 1i64 << 63 } else { 0 };
         let mut task = Task::with_context(
             binned_builder_node_worker,
-            &mut node_push_context as *mut NodePushTaskContext as *mut c_void,
+            (&raw mut node_push_context).cast(),
             task_id,
         );
         let disp = dispatcher.unwrap();
@@ -2026,7 +2047,8 @@ unsafe fn binned_builder_internal(
             spilled_bin_bounds.set_len(requested_byte_count);
             spilled_bin_bounds.as_mut_ptr() as *mut u8
         };
-        let aligned_ptr = ((allocation_ptr as usize + 31) & !31) as *mut u8;
+        // Both storage options reserve 32 spare bytes for this adjustment.
+        let aligned_ptr = allocation_ptr.add(allocation_ptr.align_offset(32));
         let bin_bounds_memory = Buffer::new(aligned_ptr, allocated_byte_count as i32, 0);
 
         let bins = SingleThreadedBins::new(bin_bounds_memory, allocated_bin_count);
@@ -2069,15 +2091,17 @@ unsafe fn binned_builder_internal(
         let pool_ptr = pool.unwrap();
 
         // Allocate per-worker bin storage from the pool.
-        let worker_bins_byte_count = allocated_bin_count
-            * worker_count
-            * (mem::size_of::<BoundingBox4>() as i32 * 4 + mem::size_of::<i32>() as i32);
+        let stride = align_bin_bytes(
+            allocated_bin_count
+                * (mem::size_of::<BoundingBox4>() as i32 * 4 + mem::size_of::<i32>() as i32),
+        );
+        let worker_bins_byte_count = stride * worker_count;
         let mut worker_bins_allocation: Buffer<u8> =
             (*pool_ptr).take_at_least(worker_bins_byte_count);
 
         let mut worker_contexts: Buffer<BinnedBuildWorkerContext> = (*pool_ptr).take(worker_count);
-        let mut bin_alloc_start = 0i32;
         for i in 0..worker_count as usize {
+            let mut bin_alloc_start = i as i32 * stride;
             worker_contexts
                 .as_mut_ptr()
                 .add(i)
