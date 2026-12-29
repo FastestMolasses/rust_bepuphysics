@@ -85,6 +85,10 @@ impl Tree {
         let leaf = *self.leaves.get(leaf_index);
         // Delete the leaf from the leaves array.
         self.leaf_count -= 1;
+        // A one-leaf root has no sibling. Its second child was never written.
+        if self.leaf_count == 0 {
+            return -1;
+        }
         if leaf_index < self.leaf_count {
             // The removed leaf was not the last leaf, so move the last leaf into its slot.
             unsafe {
