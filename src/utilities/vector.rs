@@ -2,7 +2,7 @@ use glam::{Vec3, Vec4};
 use std::simd::cmp::SimdPartialOrd;
 use std::simd::{Select, Simd};
 
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[cfg(all(not(miri), target_arch = "aarch64", target_feature = "neon"))]
 use std::arch::aarch64 as arch_simd;
 #[cfg(all(target_arch = "x86", target_feature = "sse"))]
 use std::arch::x86 as arch_simd;
@@ -213,6 +213,27 @@ impl HwMinMax for Simd<f32, 2> {
     }
 }
 
+// NEON propagates NaNs and orders -0 below +0, unlike the SSE fallback.
+#[cfg(all(any(miri, test), target_arch = "aarch64", target_feature = "neon"))]
+fn neon_extreme<const MIN: bool>(a: Simd<f32, 4>, b: Simd<f32, 4>) -> Simd<f32, 4> {
+    Simd::from_array(std::array::from_fn(|i| {
+        let (x, y) = (a[i], b[i]);
+        if x.is_nan() || y.is_nan() {
+            x + y
+        } else if x == y {
+            if MIN {
+                f32::from_bits(x.to_bits() | y.to_bits())
+            } else {
+                f32::from_bits(x.to_bits() & y.to_bits())
+            }
+        } else if (x < y) == MIN {
+            x
+        } else {
+            y
+        }
+    }))
+}
+
 impl HwMinMax for Simd<f32, 4> {
     #[inline(always)]
     fn hw_min(self, other: Self) -> Self {
@@ -228,7 +249,11 @@ impl HwMinMax for Simd<f32, 4> {
                 ))
             }
         }
-        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+        #[cfg(all(miri, target_arch = "aarch64", target_feature = "neon"))]
+        {
+            neon_extreme::<true>(self, other)
+        }
+        #[cfg(all(not(miri), target_arch = "aarch64", target_feature = "neon"))]
         {
             unsafe {
                 std::mem::transmute(arch_simd::vminq_f32(
@@ -263,7 +288,11 @@ impl HwMinMax for Simd<f32, 4> {
                 ))
             }
         }
-        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+        #[cfg(all(miri, target_arch = "aarch64", target_feature = "neon"))]
+        {
+            neon_extreme::<false>(self, other)
+        }
+        #[cfg(all(not(miri), target_arch = "aarch64", target_feature = "neon"))]
         {
             unsafe {
                 std::mem::transmute(arch_simd::vmaxq_f32(
