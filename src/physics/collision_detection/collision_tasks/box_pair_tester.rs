@@ -11,7 +11,6 @@ use crate::utilities::quaternion_wide::QuaternionWide;
 use crate::utilities::vector::{HwMinMax, Vector};
 use crate::utilities::vector3_wide::Vector3Wide;
 use std::mem::MaybeUninit;
-use std::ptr::addr_of_mut;
 use std::simd::prelude::*;
 use std::simd::Select;
 use std::simd::StdFloat;
@@ -159,19 +158,12 @@ impl BoxPairTester {
         );
         let vertex_on_b_face = *vertex - offset;
         let vertex_offset_on_b_face = vertex_on_b_face - *face_center_b;
-        // SAFETY: uninitialized (C# Unsafe.SkipInit); the depth lane is never written or read here.
-        let mut candidate: MaybeUninit<ManifoldCandidate> = MaybeUninit::uninit();
-        let candidate_ptr = candidate.as_mut_ptr();
-        Vector3Wide::dot(&vertex_offset_on_b_face, face_tangent_bx, unsafe {
-            &mut *addr_of_mut!((*candidate_ptr).x)
-        });
-        Vector3Wide::dot(&vertex_offset_on_b_face, face_tangent_by, unsafe {
-            &mut *addr_of_mut!((*candidate_ptr).y)
-        });
-        unsafe {
-            (*candidate_ptr).feature_id = *feature_id;
-        }
-        let candidate = unsafe { candidate.assume_init() };
+        let candidate = ManifoldCandidate {
+            x: Vector3Wide::dot_val(&vertex_offset_on_b_face, face_tangent_bx),
+            y: Vector3Wide::dot_val(&vertex_offset_on_b_face, face_tangent_by),
+            feature_id: *feature_id,
+            ..Default::default()
+        };
 
         let contained =
             candidate.x.abs().simd_le(*half_span_bx) & candidate.y.abs().simd_le(*half_span_by);
@@ -500,23 +492,19 @@ impl BoxPairTester {
 
         let edge_feature_id_offset = Vector::<i32>::splat(64);
         let epsilon = *epsilon_scale * Vector::<f32>::splat(1e-5);
-        // SAFETY: uninitialized (C# Unsafe.SkipInit); the depth lane is never written or read below.
-        let mut min_c: MaybeUninit<ManifoldCandidate> = MaybeUninit::uninit();
-        let mut max_c: MaybeUninit<ManifoldCandidate> = MaybeUninit::uninit();
-        let min_c_ptr = min_c.as_mut_ptr();
-        let max_c_ptr = max_c.as_mut_ptr();
 
-        // X0
-        unsafe {
-            (*min_c_ptr).feature_id = *feature_id_x0;
-            (*min_c_ptr).x = min_x0;
-            (*min_c_ptr).y = -*half_span_by;
-            (*max_c_ptr).feature_id = *feature_id_x0 + edge_feature_id_offset;
-            (*max_c_ptr).x = max_x0;
-            (*max_c_ptr).y = (*min_c_ptr).y;
-        }
-        let mut min_c = unsafe { min_c.assume_init() };
-        let mut max_c = unsafe { max_c.assume_init() };
+        // X0. Reduction computes the actual depth after clipping.
+        let mut min_c = ManifoldCandidate {
+            feature_id: *feature_id_x0,
+            x: min_x0,
+            y: -*half_span_by,
+            ..Default::default()
+        };
+        let mut max_c = ManifoldCandidate {
+            feature_id: *feature_id_x0 + edge_feature_id_offset,
+            x: max_x0,
+            ..min_c
+        };
         Self::add_contacts_for_edge(
             &min_x0,
             &min_c,

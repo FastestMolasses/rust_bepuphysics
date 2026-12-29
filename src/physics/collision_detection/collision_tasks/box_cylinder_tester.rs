@@ -166,15 +166,16 @@ impl BoxCylinderTester {
                 & edge0010_dot.simd_le(*edge0010_plane_max).to_simd())
             & (edge1011_dot.simd_ge(*edge1011_plane_min).to_simd()
                 & edge1011_dot.simd_le(*edge1011_plane_max).to_simd());
-        let mut candidate = MaybeUninit::<ManifoldCandidate>::uninit();
-        let c = candidate.assume_init_mut();
-        c.x = point.x;
-        c.y = point.y;
-        c.feature_id = *feature_id;
+        let candidate = ManifoldCandidate {
+            x: point.x,
+            y: point.y,
+            feature_id: *feature_id,
+            ..Default::default()
+        };
         ManifoldCandidateHelper::add_candidate(
             candidates,
             candidate_count,
-            candidate.assume_init_ref(),
+            &candidate,
             &contained,
             pair_count,
         );

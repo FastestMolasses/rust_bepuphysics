@@ -15,7 +15,6 @@ use crate::utilities::quaternion_wide::QuaternionWide;
 use crate::utilities::vector::{HwMinMax, Vector};
 use crate::utilities::vector3_wide::Vector3Wide;
 use std::mem::MaybeUninit;
-use std::ptr::addr_of_mut;
 use std::simd::prelude::*;
 use std::simd::Select;
 use std::simd::StdFloat;
@@ -209,19 +208,12 @@ impl BoxTriangleTester {
         pair_count: i32,
     ) {
         let offset = *point_on_triangle - *triangle_center;
-        // SAFETY: uninitialized (C# Unsafe.SkipInit); the depth lane is never written or read here.
-        let mut candidate: MaybeUninit<ManifoldCandidate> = MaybeUninit::uninit();
-        let candidate_ptr = candidate.as_mut_ptr();
-        Vector3Wide::dot(&offset, triangle_tangent_x, unsafe {
-            &mut *addr_of_mut!((*candidate_ptr).x)
-        });
-        Vector3Wide::dot(&offset, triangle_tangent_y, unsafe {
-            &mut *addr_of_mut!((*candidate_ptr).y)
-        });
-        unsafe {
-            (*candidate_ptr).feature_id = *feature_id;
-        }
-        let candidate = unsafe { candidate.assume_init() };
+        let candidate = ManifoldCandidate {
+            x: Vector3Wide::dot_val(&offset, triangle_tangent_x),
+            y: Vector3Wide::dot_val(&offset, triangle_tangent_y),
+            feature_id: *feature_id,
+            ..Default::default()
+        };
         ManifoldCandidateHelper::add_candidate(
             candidates,
             candidate_count,

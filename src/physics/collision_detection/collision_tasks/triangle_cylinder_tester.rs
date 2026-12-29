@@ -99,15 +99,16 @@ impl TriangleCylinderTester {
         let contained = *allow_contact
             & (sum.simd_eq(Vector::<i32>::splat(0)).to_simd()
                 | sum.simd_eq(Vector::<i32>::splat(-3)).to_simd());
-        let mut candidate = MaybeUninit::<ManifoldCandidate>::uninit();
-        let c = candidate.assume_init_mut();
-        c.x = point.x;
-        c.y = point.y;
-        c.feature_id = *feature_id;
+        let candidate = ManifoldCandidate {
+            x: point.x,
+            y: point.y,
+            feature_id: *feature_id,
+            ..Default::default()
+        };
         ManifoldCandidateHelper::add_candidate(
             candidates,
             candidate_count,
-            candidate.assume_init_ref(),
+            &candidate,
             &contained,
             pair_count,
         );
