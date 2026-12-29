@@ -454,6 +454,27 @@ impl HwMinMax for Vec4 {
 mod hw_min_max_tests {
     use super::*;
 
+    #[cfg(all(not(miri), target_arch = "aarch64", target_feature = "neon"))]
+    #[test]
+    fn miri_extremes_match_neon() {
+        let a = Simd::from_array([0.0, -3.0, f32::NAN, f32::INFINITY]);
+        let b = Simd::from_array([-0.0, 1.0, 2.0, f32::NEG_INFINITY]);
+        for (x, y) in [(a, b), (b, a)] {
+            for (actual, expected) in [
+                (neon_extreme::<true>(x, y), x.hw_min(y)),
+                (neon_extreme::<false>(x, y), x.hw_max(y)),
+            ] {
+                for i in 0..4 {
+                    if expected[i].is_nan() {
+                        assert!(actual[i].is_nan());
+                    } else {
+                        assert_eq!(actual[i].to_bits(), expected[i].to_bits());
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn scalar_nan_yields_second_operand() {
         assert_eq!(f32::NAN.hw_min(1.0), 1.0);
