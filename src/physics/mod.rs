@@ -24,7 +24,6 @@ pub mod invasive_hash_diagnostics;
 pub mod island_awakener;
 pub mod island_scaffold;
 pub mod island_sleeper;
-pub mod local_spin_wait;
 pub mod pose_integration;
 pub mod pose_integrator;
 pub mod sequential_fallback_batch;

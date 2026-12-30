@@ -2904,7 +2904,7 @@ impl Solver {
             let mut substep_index = 0i32;
 
             loop {
-                let mut spin_wait = crate::physics::local_spin_wait::LocalSpinWait::new();
+                let mut spin_wait = crate::utilities::spin_wait::SpinWait::new();
                 let sync_index;
                 loop {
                     let sync_ptr = ctx.sync_index.get();

@@ -45,6 +45,7 @@ use crate::utilities::collections::quicksort::Quicksort;
 use crate::utilities::memory::buffer::Buffer;
 use crate::utilities::memory::buffer_pool::BufferPool;
 use crate::utilities::memory::id_pool::IdPool;
+use crate::utilities::spin_wait::SpinWait;
 use crate::utilities::thread_dispatcher::IThreadDispatcher;
 use glam::Vec3;
 use std::cell::UnsafeCell;
@@ -1953,14 +1954,9 @@ impl<TCallbacks: INarrowPhaseCallbacks> NarrowPhaseGeneric<TCallbacks> {
     /// Adding a constraint can grow a type batch, which moves the body references that the freshness
     /// jobs read. Those jobs are short and are handed out first, so this only waits for their tail.
     fn wait_for_freshness_jobs(remaining: &AtomicI32) {
-        let mut spins = 0;
+        let mut wait = SpinWait::new();
         while remaining.load(Ordering::Acquire) > 0 {
-            spins += 1;
-            if spins < 1000 {
-                std::hint::spin_loop();
-            } else {
-                std::thread::yield_now();
-            }
+            wait.spin_once();
         }
     }
 

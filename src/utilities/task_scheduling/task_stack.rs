@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, Ordering};
 
 use crate::utilities::memory::buffer::Buffer;
 use crate::utilities::memory::buffer_pool::BufferPool;
+use crate::utilities::spin_wait::SpinWait;
 use crate::utilities::thread_dispatcher::IThreadDispatcher;
 
 use super::continuation_handle::ContinuationHandle;
@@ -128,31 +129,6 @@ impl<T, const N: usize> Drop for StackScratch<T, N> {
     fn drop(&mut self) {
         if self.spill.allocated() {
             unsafe { (*self.pool).return_buffer(&mut self.spill) };
-        }
-    }
-}
-
-/// C# `SpinWait.YieldThreshold`: spin rounds before yielding.
-const SPIN_YIELD_THRESHOLD: u32 = 10;
-
-/// C# `SpinWait.Sleep0EveryHowManyYields`: every 5th post-threshold round does `Sleep(0)`.
-const SPIN_SLEEP0_EVERY_HOW_MANY_YIELDS: u32 = 5;
-
-/// `SpinWait.SpinOnce(-1)`: escalating spins, then yield with an occasional `Sleep(0)`; never `Sleep(1)`.
-#[inline(always)]
-fn spin_wait_once(spin_count: u32) {
-    if spin_count < SPIN_YIELD_THRESHOLD {
-        for _ in 0..(1u32 << spin_count) {
-            std::hint::spin_loop();
-        }
-    } else {
-        let yields_so_far = spin_count - SPIN_YIELD_THRESHOLD;
-        if yields_so_far % SPIN_SLEEP0_EVERY_HOW_MANY_YIELDS
-            == SPIN_SLEEP0_EVERY_HOW_MANY_YIELDS - 1
-        {
-            std::thread::sleep(std::time::Duration::ZERO);
-        } else {
-            std::thread::yield_now();
         }
     }
 }
@@ -525,7 +501,7 @@ impl TaskStack {
         worker_index: i32,
         dispatcher: &dyn IThreadDispatcher,
     ) {
-        let mut spin_count: u32 = 0;
+        let mut wait = SpinWait::new();
         debug_assert!(
             continuation.initialized(),
             "This codepath should only run if the continuation was allocated earlier."
@@ -541,11 +517,10 @@ impl TaskStack {
                     unsafe {
                         task.run(worker_index, dispatcher);
                     }
-                    spin_count = 0;
+                    wait.reset();
                 }
                 PopTaskResult::Empty => {
-                    spin_wait_once(spin_count);
-                    spin_count += 1;
+                    wait.spin_once();
                 }
             }
         }
@@ -827,7 +802,7 @@ impl TaskStack {
     /// Worker function that pops tasks from the stack and executes them.
     pub fn dispatch_worker_function(worker_index: i32, dispatcher: &dyn IThreadDispatcher) {
         let task_stack = unsafe { &*(dispatcher.unmanaged_context() as *const TaskStack) };
-        let mut spin_count: u32 = 0;
+        let mut wait = SpinWait::new();
 
         loop {
             match task_stack.try_pop_and_run_unfiltered(worker_index, dispatcher) {
@@ -838,11 +813,10 @@ impl TaskStack {
                 PopTaskResult::Success => {
                     // If we ran a task, reset spin count because more work may be
                     // immediately available.
-                    spin_count = 0;
+                    wait.reset();
                 }
                 PopTaskResult::Empty => {
-                    spin_wait_once(spin_count);
-                    spin_count += 1;
+                    wait.spin_once();
                 }
             }
         }

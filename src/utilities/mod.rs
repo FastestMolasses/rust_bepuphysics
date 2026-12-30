@@ -4,6 +4,7 @@ pub use self::affine_transform::*;
 pub mod collections;
 pub mod memory;
 pub mod task_scheduling;
+pub(crate) mod spin_wait;
 pub mod thread_dispatcher;
 
 pub mod bounding_box;
