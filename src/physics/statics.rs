@@ -404,7 +404,9 @@ impl Statics {
         }
 
         // Remove from broad phase.
-        let removed_broad_phase_index = collidable.broad_phase_index;
+        // Awakening bodies removes their leaves from the static tree, which can move this one.
+        // So the index in the copy above may be outdated.
+        let removed_broad_phase_index = self.statics_buffer.get(index).broad_phase_index;
         let broad_phase = unsafe { &mut *self.broad_phase };
         let mut moved_leaf = CollidableReference::default();
         if broad_phase.remove_static_at(removed_broad_phase_index, &mut moved_leaf) {

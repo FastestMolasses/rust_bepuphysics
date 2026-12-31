@@ -331,3 +331,84 @@ fn mesh_compound() {
 fn compound_compound() {
     surface_pair(false, false);
 }
+
+/// Removing a static wakes what sleeps on it, and that moves leaves of the static tree.
+#[test]
+fn remove_static_under_a_sleeper() {
+    let mut sim = TestSim::with_config(-10. * Vec3::Y, SolveDescription::with_defaults(2, 1), 1.);
+    // SAFETY: The test exclusively owns the simulation, and all handles are live when used.
+    unsafe {
+        let shapes = &mut *sim.simulation.shapes.cast::<Shapes>();
+        let slab = shapes.add(&Cylinder::new(1., 1.));
+        let handles = [0., 10., 20.].map(|x| {
+            let pose = RigidPose::new(Vec3::new(x, -0.5, 0.), Quat::IDENTITY);
+            (*sim.simulation.statics).add(&StaticDescription::with_discrete(pose, slab))
+        });
+        let ball = sim.add_dynamic(&Sphere::new(0.5), Vec3::new(20., 0.499, 0.), 1.);
+        sim.step_n(2, DT);
+        let bodies = sim.simulation.bodies;
+        (*bodies).get_body_reference(ball).set_awake(false);
+        assert!(!(*bodies).get_body_reference(ball).awake());
+        // The leaf of the sleeper takes the place of the first one that goes. Then it is in front of that
+        // of the static that carries it.
+        for handle in handles {
+            (*sim.simulation.statics).remove(handle);
+        }
+        assert!((*bodies).get_body_reference(ball).awake());
+        shapes.remove(&slab);
+    }
+    sim.step_n(2, DT);
+    sim.dispose_and_check_pool();
+}
+
+/// Children are looked up through the registry, however it grew since the compound was added.
+/// More contacts than a manifold holds, from several pairs in one batch.
+#[test]
+fn compounds_beside_a_later_shape_type() {
+    let mut sim = TestSim::with_config(-10. * Vec3::Y, SolveDescription::with_defaults(1, 1), 1.);
+    // SAFETY: The simulation owns the pool and the registry, and each shape takes its buffer.
+    let (compound, mesh) = unsafe {
+        let pool = sim.simulation.buffer_pool;
+        let mut children = (*pool).take::<CompoundChild>(4);
+        let child = (*sim.simulation.shapes.cast::<Shapes>())
+            .add(&rust_bepuphysics::physics::collidables::box_shape::Box::new(0.4, 0.4, 0.4));
+        for i in 0..4 {
+            let place = Vec3::new((i % 2) as f32, 0., (i / 2) as f32) - 0.5 * (Vec3::X + Vec3::Z);
+            let pose = RigidPose::new(place, Quat::IDENTITY);
+            *children.get_mut(i) = CompoundChild::new(&pose, child);
+        }
+        let compound = (*sim.simulation.shapes.cast::<Shapes>()).add_compound(&Compound::new(children));
+        // Meshes have a higher type id, so the list of batches grows here.
+        let mut triangles = (*pool).take::<Triangle>(2);
+        let corner = |x: f32, z: f32| Vec3::new(9. * x, 0., 9. * z);
+        *triangles.get_mut(0) = Triangle::new(corner(-1., -1.), corner(1., -1.), corner(1., 1.));
+        *triangles.get_mut(1) = Triangle::new(corner(-1., -1.), corner(1., 1.), corner(-1., 1.));
+        let surface = Mesh::new(triangles, Vec3::ONE, &mut *pool);
+        let mesh = (*sim.simulation.shapes.cast::<Shapes>()).add_mesh(&surface);
+        let pose = RigidPose::new(Vec3::ZERO, Quat::IDENTITY);
+        (*sim.simulation.statics).add(&StaticDescription::with_discrete(pose, mesh));
+        (compound, mesh)
+    };
+    let bodies = [-3., 0., 3.].map(|x| {
+        let body = sim.add_dynamic(&Sphere::new(0.5), Vec3::new(x, 0.198, 0.), 1.);
+        // SAFETY: The body is live and no step runs.
+        unsafe { (*sim.simulation.bodies).get_body_reference(body).set_shape(compound) };
+        body
+    });
+    sim.step_n(3, DT);
+    for &body in &bodies {
+        let state = sim.body_state(body);
+        assert!(state.is_finite() && state.position.y > 0.19, "{state:?}");
+    }
+    // SAFETY: All that uses the shapes goes with the simulation, and nothing steps any more.
+    unsafe {
+        for body in bodies {
+            (*sim.simulation.bodies).remove(body);
+        }
+        let shapes = &mut *sim.simulation.shapes.cast::<Shapes>();
+        for shape in [compound, mesh] {
+            shapes.remove_and_dispose(&shape, &mut *sim.simulation.buffer_pool);
+        }
+    }
+    sim.dispose_and_check_pool();
+}

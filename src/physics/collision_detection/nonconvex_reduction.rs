@@ -243,7 +243,7 @@ impl NonconvexReduction {
         let depth_scale = 400.0 / maximum_distance;
 
         // Incrementally search for contacts which expand the manifold as much as possible.
-        let reduced_contacts = &mut (*manifold).contact0 as *mut Contact;
+        let reduced_contacts = (&raw mut (*manifold).contact0).cast::<Contact>();
         while remaining_contacts.count > 0
             && (*manifold).count < NonconvexContactManifold::MAXIMUM_CONTACT_COUNT
         {

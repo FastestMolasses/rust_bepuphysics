@@ -1120,7 +1120,8 @@ impl ConvexHullHelper {
                 previous_offset = offset;
             }
             let length = face_normal.length();
-            debug_assert!(length > 1e-10);
+            // Faces of tiny hulls have tiny areas.
+            debug_assert!(length > 0.0);
             face_normal /= length;
 
             let mut bounding_plane_bundle_index = 0usize;

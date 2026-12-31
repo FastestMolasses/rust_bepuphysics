@@ -570,14 +570,16 @@ impl<TCallbacks: ICollisionCallbacks> CollisionBatcher<TCallbacks> {
     /// This enables compound collision tasks (which generate subtasks back into the batcher)
     /// to call batcher methods without knowing the concrete `TCallbacks` type.
     unsafe fn make_vtable(&mut self) -> BatcherVtable {
+        // Everything comes from one pointer, because the tasks use all of them in turn.
+        let this = self as *mut Self;
         BatcherVtable {
-            batcher: self as *mut Self as *mut u8,
+            batcher: this as *mut u8,
             pool: self.pool,
             shapes: self.shapes,
             dt: self.dt,
-            nonconvex_reductions: &mut self.nonconvex_reductions,
-            mesh_reductions: &mut self.mesh_reductions,
-            compound_mesh_reductions: &mut self.compound_mesh_reductions,
+            nonconvex_reductions: &raw mut (*this).nonconvex_reductions,
+            mesh_reductions: &raw mut (*this).mesh_reductions,
+            compound_mesh_reductions: &raw mut (*this).compound_mesh_reductions,
             process_convex_result: Self::process_convex_result_trampoline,
             add_directly: Self::add_directly_trampoline,
             process_empty_result: Self::process_empty_result_trampoline,

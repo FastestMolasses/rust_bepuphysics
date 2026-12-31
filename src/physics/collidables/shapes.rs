@@ -999,6 +999,9 @@ pub struct Shapes {
     registered_type_span: usize,
     initial_capacity_per_type_batch: usize,
     pool: *mut BufferPool,
+    /// The owning pointer to this registry. Compound batches look up their children through it.
+    /// Null for a registry that no simulation owns, which must then stay at its address.
+    pub(crate) this: *const Shapes,
 }
 
 impl Shapes {
@@ -1009,6 +1012,7 @@ impl Shapes {
             registered_type_span: 0,
             initial_capacity_per_type_batch,
             pool: pool as *mut BufferPool,
+            this: std::ptr::null(),
         }
     }
 
@@ -1112,7 +1116,12 @@ impl Shapes {
         self.ensure_batch_slot(type_id);
         if self.batches[type_id].is_none() {
             let pool = unsafe { &mut *self.pool };
-            let shapes_ptr = self as *const Shapes;
+            // A pointer made from this borrow would end with the next mutable one.
+            let shapes_ptr = if self.this.is_null() {
+                self as *const Shapes
+            } else {
+                self.this
+            };
             self.batches[type_id] = Some(Box::new(CompoundShapeBatch::<Compound>::new(
                 pool,
                 self.initial_capacity_per_type_batch,
@@ -1132,7 +1141,12 @@ impl Shapes {
         self.ensure_batch_slot(type_id);
         if self.batches[type_id].is_none() {
             let pool = unsafe { &mut *self.pool };
-            let shapes_ptr = self as *const Shapes;
+            // A pointer made from this borrow would end with the next mutable one.
+            let shapes_ptr = if self.this.is_null() {
+                self as *const Shapes
+            } else {
+                self.this
+            };
             self.batches[type_id] = Some(Box::new(CompoundShapeBatch::<BigCompound>::new(
                 pool,
                 self.initial_capacity_per_type_batch,

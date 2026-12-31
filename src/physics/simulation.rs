@@ -164,6 +164,8 @@ impl Simulation {
             )))
         };
 
+        (*shapes_ptr).this = shapes_ptr;
+
         // Create broad phase.
         let broad_phase = parts.own(Box::new(RealBroadPhase::new(
             buffer_pool,
