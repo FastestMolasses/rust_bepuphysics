@@ -287,6 +287,13 @@ pub struct ConstraintRemover {
     batch_removal_locker: Mutex<()>,
 }
 
+/// Where the standard library keeps a lock on the heap, as on macOS, it takes that memory when the lock is first used. That would be in the
+/// middle of a step, long after the simulation started: here it happens at once.
+fn used_once(lock: Mutex<()>) -> Mutex<()> {
+    drop(lock.lock());
+    lock
+}
+
 impl ConstraintRemover {
     pub fn new(
         pool: *mut BufferPool,
@@ -310,7 +317,7 @@ impl ConstraintRemover {
             batches: None,
             removed_type_batches: QuickList::default(),
             allocation_ids_to_free: QuickList::default(),
-            batch_removal_locker: Mutex::new(()),
+            batch_removal_locker: used_once(Mutex::new(())),
         }
     }
 
